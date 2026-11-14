@@ -803,3 +803,91 @@ engine.advanceAndProcess(3600);
 | **Required Link Margin** | `CONFIGURABLE` | Default $3.0\text{ dB}$ (standard NASA deep-space flight rule) |
 | **Required $E_b/N_0$** | `CONFIGURABLE` | Default $2.5\text{ dB}$ (typical for CCSDS Turbo/LDPC rate 1/2 forward error correction) |
 | **Onboard SSMR Capacity** | `CONFIGURABLE` | Default $128\text{ GB}$ (customizable per spacecraft design) |
+
+---
+
+## 22. Phase 5.1 — Flight Software Core (Avionics Architecture)
+
+Phase 5.1 implements the deterministic flight software execution layer for AETHON under `src/simulation/flightSoftware/`.
+
+### A. Mission Execution State Machine
+
+```
+   [ INITIALIZED ] ---------> [ PRELAUNCH_HOLD ] ---------> [ ABORTED ]
+          |                           ^                          ^
+          v                           |                          |
+    [ STANDBY ] ----------------------+                          |
+          |                                                      |
+          v                                                      |
+     [ ACTIVE ] -------------------------------------------------+
+       |    ^                                                    |
+       |    |                                                    |
+       v    |                                                    |
+   [ SAFE_MODE ]                                                 |
+       |                                                         |
+       v                                                         |
+   [ RECOVERY ] -------------------------------------------------+
+       |
+       v (All required objectives complete)
+   [ COMPLETED ]
+```
+
+- **Valid Transitions:**
+  - `INITIALIZED -> STANDBY | PRELAUNCH_HOLD | ABORTED`
+  - `STANDBY -> ACTIVE | PRELAUNCH_HOLD | ABORTED`
+  - `PRELAUNCH_HOLD -> STANDBY | ABORTED`
+  - `ACTIVE -> SAFE_MODE | COMPLETED | ABORTED`
+  - `SAFE_MODE -> RECOVERY | ABORTED`
+  - `RECOVERY -> ACTIVE | SAFE_MODE | ABORTED`
+  - `COMPLETED` & `ABORTED` are strictly terminal.
+- **Prelaunch Critical Fault Response:**
+  - A critical fault during `INITIALIZED` or `STANDBY` autonomously transitions the mission to `PRELAUNCH_HOLD`.
+  - In `PRELAUNCH_HOLD`, all subsystems enter fail-safe mode, and transitions to `ACTIVE` (launch) are strictly blocked.
+  - Recovery from `PRELAUNCH_HOLD` back to `STANDBY` requires all active critical faults to be resolved.
+- **Completion Guard:** `transitionTo('COMPLETED')` validates that all required `MissionObjective` instances are completed; otherwise rejects with `IncompleteObjectivesError`.
+- **Safe Mode Invariant:** Inhibits nominal science operations and uncommanded thruster maneuvers.
+
+### B. Subsystem Coordination & Recovery Guard
+
+| Subsystem | Type Key | Implementation Status | Safe-Mode Action |
+| :--- | :--- | :--- | :--- |
+| **Electrical Power (EPS)** | `EPS` | `SIMPLIFIED` | Sheds non-essential bus loads |
+| **Propulsion System** | `PROPULSION` | `SIMPLIFIED` | Isolates bipropellant thruster valves; inhibits burns |
+| **Thermal Control (TCS)** | `TCS` | `SIMPLIFIED` | Activates autonomous survival heaters |
+| **Communications (COMMS)** | `COMMUNICATIONS` | `SIMPLIFIED` | Switches to low-gain omni antenna mode |
+| **Solid-State Storage** | `STORAGE` | `SIMPLIFIED` | Preserves stored data packets |
+| **Guidance & Nav (GNC)** | `GNC` | `NOT_IMPLEMENTED` | Placeholder interface |
+| **Science Instruments** | `SCIENCE` | `NOT_IMPLEMENTED` | Phase 5.2 pipeline integration |
+| **Lander & Rover** | `LANDER_ROVER` | `NOT_IMPLEMENTED` | Surface expedition interface |
+
+- **Subsystem Recovery Guard:** `SubsystemManager.recoverAll()` and `setSubsystemStatus()` enforce a `SubsystemRecoveryValidator` contract wired to `FaultManager.canRecover()`. External callers are strictly prevented from restoring subsystems to `NOMINAL` while active critical faults remain unresolved.
+
+### C. Coordinate-Frame Contract
+
+- **ECEF Positions (`frame: 'ECEF'`):** Coordinates are already fixed to the rotating Earth. Earth rotation ($\omega_E \cdot t$) is **never** applied.
+- **ECI Positions (`frame: 'ECI'`):** Celestial inertial coordinates $(\alpha, \delta)$. Earth sidereal rotation rate ($\omega_E = 7.2921159 \times 10^{-5}\text{ rad/s}$) rotates the geographic coordinate system beneath the spacecraft:
+  $$\Delta\theta_E(t) = \left(\omega_E \cdot t \cdot \frac{180^\circ}{\pi} + \theta_0\right) \pmod{360^\circ}$$
+  $$\lambda_{\text{ECEF}} = \text{normalize}\left(\alpha - \Delta\theta_E(t)\right), \quad \phi_{\text{ECEF}} = \delta$$
+
+### D. Command Execution & Telemetry Acknowledgements
+
+1. **Arrival Verification:** Commands cannot execute before $t \ge \text{arrivalMETSeconds} = t_{\text{tx}} + \tau_{\text{tx}} + \text{OWLT}$.
+2. **Duplicate Prevention:** Status must be `ARRIVED`. Commands in `EXECUTED` or `FAILED` are rejected.
+3. **Restricted Mode Protection:** Commands without `allowInSafeMode: true` are rejected when in `SAFE_MODE` or `PRELAUNCH_HOLD`.
+4. **Acknowledgement Telemetry:** On execution or rejection, a unique telemetry packet `ack-<cmdId>-<met>` (priority 250, critical category) is queued into `TelemetryQueue`. It downlinks to Earth across the RF channel and arrives only after transmission duration + OWLT.
+
+### E. Storage Retention & Return ACK Round-Trip Lifecycle
+
+```
+STORED -> QUEUED -> TRANSMITTING -> TRANSMITTED -> RECEIVED_EARTH -> EARTH_ACK_GENERATED -> ACK_RECEIVED_AETHON -> ELIGIBLE_FOR_PURGE -> DELETED
+```
+
+#### Round-Trip Lifecycle Sequence:
+1. **Downlink Transmission:** AETHON transmits packet over an active DSN ground station pass.
+2. **Downlink Propagation:** Final bit arrives at Earth station at $t_{\text{Earth}} = t_{\text{tx}} + \tau_{\text{tx}} + \text{OWLT}$.
+3. **Earth Receipt & Ground ACK Generation:** Earth station logs receipt and generates a typed Ground Receipt Acknowledgement frame (`gack-<pktId>`).
+4. **Uplink Return Propagation:** Ground ACK frame uplinks back to AETHON with transmission duration and OWLT.
+5. **In-Transit Invariance:** While return ACK is in transit, AETHON has not received confirmation; packet is NOT marked `ACK_RECEIVED_AETHON`, is NOT eligible for purge, and memory is NOT released.
+6. **AETHON Receipt:** At $t_{\text{return}} = t_{\text{Earth}} + \tau_{\text{uplink}} + \text{OWLT}$, the ground ACK arrives at AETHON; `ACK_RECEIVED_AETHON` is recorded.
+7. **Retention Evaluation:** Retention policy evaluates grace period and critical-data protection.
+8. **Explicit Purge:** `purgeEligiblePackets(storage, met)` explicitly erases eligible packets from `OnboardStorage` and frees memory bytes.

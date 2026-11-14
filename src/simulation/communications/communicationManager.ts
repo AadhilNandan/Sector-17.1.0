@@ -11,6 +11,8 @@ import { CommandQueue } from './commandQueue';
 import { TelemetryQueue } from './telemetryQueue';
 import { findVisibleGroundStations } from './communicationWindows';
 import { calculateLinkBudget } from './linkBudget';
+import { calculateOneWayLightTime } from './signalPropagation';
+import { calculateTransmissionDuration } from './dataTransmission';
 import { FREQUENCY_X_BAND_DOWNLINK_HZ, COMM_EVENT_TYPES } from './constants';
 import type { MissionEventEngine } from '../operations/missionEventEngine';
 import type {
@@ -19,6 +21,7 @@ import type {
   LinkBudgetResult,
   CommunicationManagerConfig,
   CommStepReport,
+  GroundReceiptAckFrame,
 } from './types';
 
 export interface SpacecraftCommConfig {
@@ -35,6 +38,9 @@ export class CommunicationManager {
   private telemetryQueue: TelemetryQueue;
   private eventEngine?: MissionEventEngine;
   private activeStationId?: string;
+  private autoExecuteCommands: boolean;
+  private autoGenerateGroundAcks: boolean;
+  private groundAckFrames: Map<string, GroundReceiptAckFrame> = new Map();
 
   constructor(config: CommunicationManagerConfig = {}) {
     const stations = config.groundStations || DEFAULT_ILLUSTRATIVE_STATIONS;
@@ -45,6 +51,8 @@ export class CommunicationManager {
     this.storage = new OnboardStorage(config.storageCapacityBytes);
     this.commandQueue = new CommandQueue();
     this.telemetryQueue = new TelemetryQueue();
+    this.autoExecuteCommands = config.autoExecuteCommands !== false;
+    this.autoGenerateGroundAcks = config.autoGenerateGroundAcks !== false;
   }
 
   public getStorage(): OnboardStorage {
@@ -57,6 +65,87 @@ export class CommunicationManager {
 
   public getTelemetryQueue(): TelemetryQueue {
     return this.telemetryQueue;
+  }
+
+  /**
+   * Enqueues a typed Ground Receipt Acknowledgement frame to uplink back to AETHON.
+   */
+  public enqueueGroundReceiptAck(
+    packetId: string,
+    currentMETSeconds: number,
+    distanceMetres: number,
+    stationId: string = 'DSN-EARTH',
+    uplinkDataRateBps: number = 2000
+  ): GroundReceiptAckFrame {
+    const id = `gack-${packetId}`;
+    const existing = this.groundAckFrames.get(id);
+    if (existing) {
+      return { ...existing };
+    }
+
+    const sizeBytes = 32; // Compact telecommand acknowledgement frame
+    const txDurationSeconds = calculateTransmissionDuration(sizeBytes, uplinkDataRateBps);
+    const oneWayLightTimeSeconds = calculateOneWayLightTime(distanceMetres);
+    const arrivalMETSeconds = currentMETSeconds + txDurationSeconds + oneWayLightTimeSeconds;
+
+    const frame: GroundReceiptAckFrame = {
+      id,
+      packetId,
+      groundStationId: stationId,
+      generatedAtMET: currentMETSeconds,
+      scheduledTxTimeMET: currentMETSeconds,
+      txDurationSeconds,
+      oneWayLightTimeSeconds,
+      arrivalMETSeconds,
+      status: 'QUEUED',
+    };
+
+    this.groundAckFrames.set(id, frame);
+    return { ...frame };
+  }
+
+  /**
+   * Updates state of in-transit ground receipt ACK frames and returns newly arrived frames.
+   */
+  public updateGroundAcks(currentMETSeconds: number): GroundReceiptAckFrame[] {
+    const newlyArrived: GroundReceiptAckFrame[] = [];
+
+    for (const frame of this.groundAckFrames.values()) {
+      if (frame.status === 'ARRIVED') {
+        continue;
+      }
+
+      const txEndTime = frame.scheduledTxTimeMET + frame.txDurationSeconds;
+
+      if (currentMETSeconds < frame.scheduledTxTimeMET) {
+        frame.status = 'QUEUED';
+      } else if (currentMETSeconds < txEndTime) {
+        frame.status = 'TRANSMITTING';
+      } else if (currentMETSeconds < frame.arrivalMETSeconds) {
+        frame.status = 'IN_TRANSIT';
+      } else {
+        frame.status = 'ARRIVED';
+        newlyArrived.push({ ...frame });
+      }
+    }
+
+    return newlyArrived;
+  }
+
+  public getArrivedGroundAcks(currentMETSeconds: number): GroundReceiptAckFrame[] {
+    this.updateGroundAcks(currentMETSeconds);
+    return Array.from(this.groundAckFrames.values())
+      .filter((f) => f.status === 'ARRIVED')
+      .map((f) => ({ ...f }));
+  }
+
+  public getGroundAckFrame(id: string): GroundReceiptAckFrame | undefined {
+    const f = this.groundAckFrames.get(id);
+    return f ? { ...f } : undefined;
+  }
+
+  public getAllGroundAckFrames(): GroundReceiptAckFrame[] {
+    return Array.from(this.groundAckFrames.values()).map((f) => ({ ...f }));
   }
 
   public getGroundStations(): GroundStation[] {
@@ -175,8 +264,10 @@ export class CommunicationManager {
           payload: { commandId: cmd.id, type: cmd.type, payload: cmd.payload },
         });
       }
-      this.commandQueue.markExecuted(cmd.id, { executedAtMET: currentMETSeconds });
-      commandsExecuted++;
+      if (this.autoExecuteCommands) {
+        this.commandQueue.markExecuted(cmd.id, { executedAtMET: currentMETSeconds });
+        commandsExecuted++;
+      }
     }
 
     // 2. Process Downlink Telemetry
@@ -249,7 +340,19 @@ export class CommunicationManager {
           payload: { packetId: p.id, category: p.category, sizeBytes: p.sizeBytes },
         });
       }
+
+      if (this.autoGenerateGroundAcks) {
+        this.enqueueGroundReceiptAck(
+          p.id,
+          currentMETSeconds,
+          target.distanceMetres,
+          bestStationId || 'DSN-EARTH'
+        );
+      }
     }
+
+    // 4. Update status of return ground ACK frames in transit
+    this.updateGroundAcks(currentMETSeconds);
 
     return {
       metSeconds: currentMETSeconds,

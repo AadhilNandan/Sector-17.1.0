@@ -248,6 +248,18 @@ export interface TelemetryPacket<T = unknown> {
   earthReceiptTimeMET?: number;
 }
 
+export interface GroundReceiptAckFrame {
+  id: string;
+  packetId: string;
+  groundStationId: string;
+  generatedAtMET: number;
+  scheduledTxTimeMET: number;
+  txDurationSeconds: number;
+  oneWayLightTimeSeconds: number;
+  arrivalMETSeconds: number;
+  status: 'QUEUED' | 'TRANSMITTING' | 'IN_TRANSIT' | 'ARRIVED';
+}
+
 export interface TransmissionStepResult {
   bytesTransferred: number;
   remainingBytes: number;
@@ -265,6 +277,16 @@ export interface CommunicationManagerConfig {
   storageCapacityBytes?: number;
   defaultFrequencyHz?: number;
   defaultRequiredMarginDb?: number;
+  /**
+   * If true (default), CommunicationManager marks arrived commands as executed automatically.
+   * When false (used by FlightComputer), commands remain ARRIVED for CommandExecutor to process.
+   */
+  autoExecuteCommands?: boolean;
+  /**
+   * If true (default), CommunicationManager automatically schedules return uplink acknowledgement
+   * frames back to AETHON upon receipt of downlinked telemetry at Earth.
+   */
+  autoGenerateGroundAcks?: boolean;
 }
 
 export interface CommStepReport {
