@@ -378,3 +378,186 @@ The validation engine synthesizes mass, power, thermal, and completeness into a 
   - Operating Limit Check: $-40^\circ\text{C} \le -27.67^\circ\text{C} \le +60^\circ\text{C}$
   - Thermal Status: **`NOMINAL`**
 - **Integrated Spacecraft Validation Verdict:** **`PASS`**
+
+---
+
+## Phase 3: Mission Operations Engine
+
+The `src/simulation/operations/` package provides a deterministic, testable, framework-independent simulation engine for progressing spacecraft operations through simulated time, managing chronological operational events, and dispatching handlers with strict error containment.
+
+The engine has zero dependencies on React, browser timers (`setTimeout`, `Date.now()`), or DOM APIs.
+
+---
+
+## 9. Mission Clock & Time Representation
+
+### A. Core Architecture
+- **Time Representation:** Standard SI seconds (non-negative, finite numbers).
+- **Mission Elapsed Time (MET):** Continuous elapsed duration in seconds since mission epoch ($t = 0$).
+- **Simulation Timestamp:** Absolute simulation timestamp in seconds:
+  $$\text{Current Timestamp} = \text{Epoch Timestamp} + \text{MET}$$
+- **Aerospace MET String Formatting:** Formats seconds into standard mission format:
+  $$\text{"T+ DDDd HH:MM:SS"}$$
+  Example: $3,673,815\text{ s} \implies \text{"T+ 042d 12:30:15"}$.
+
+### B. Controlled Time Advancement
+- Time can be advanced by arbitrary discrete durations: seconds, minutes, hours, or days.
+- **State Guard:** When the clock is in the `paused` state (`isRunning = false`), time advancement calls return $0\text{ s}$ advanced without altering simulation time, unless an explicit internal override (`forceWhilePaused: true`) is specified.
+- **Reset:** Restores MET to $0\text{ s}$, pauses progression, and resets step counters to their documented baseline.
+
+---
+
+## 10. Event Scheduling & Deterministic Ordering
+
+### A. Event Structure (`MissionEvent<T>`)
+Each scheduled mission event contains:
+- `id`: Unique string identifier (duplicates are rejected upon scheduling).
+- `type`: String event type (e.g. `'COMM_WINDOW_OPEN'`, `'PROPULSION_BURN'`, `'SCIENCE_SCAN'`).
+- `scheduledTimeSeconds`: Target MET in seconds when the event should execute.
+- `payload`: Protected, frozen event payload data.
+- `priority`: Integer priority (default: `100`, higher number = higher execution priority).
+- `sequenceNumber`: Monotonically increasing integer assigned upon scheduling for FIFO tie-breaking.
+- `status`: Execution state (`'PENDING' | 'EXECUTED' | 'CANCELLED' | 'FAILED'`).
+- `createdAtSeconds`: Simulation MET when the event was scheduled.
+
+### B. Deterministic Ordering Rule
+When multiple events are due for execution, they are sorted deterministically according to four criteria:
+1. **Scheduled Time (Ascending):** Earlier events execute before later events.
+2. **Priority (Descending):** At identical timestamps, higher-priority events execute first.
+3. **Sequence Number (Ascending):** For identical timestamp and priority, events execute in exact FIFO insertion order.
+4. **Event ID (Alphabetical Ascending):** Definitive alphabetical tie-breaker ensuring 100% identical execution across all platforms.
+
+### C. Validation & Cancellation
+- **Past-Time Guard:** Scheduling an event for an MET earlier than current simulation time throws a `RangeError`.
+- **Duplicate ID Guard:** Registering an event with an existing ID throws an explicit `Error`.
+- **Cancellation:** Pending events can be cancelled via `cancel(eventId)`. Cancelled events are marked with `'CANCELLED'` and are strictly excluded from execution.
+
+---
+
+## 11. Mission Event Engine & Execution Dispatch
+
+### A. Execution Dispatch Loop
+When `advanceAndProcess(durationSeconds)` is called:
+1. Checks pause state.
+2. Computes target MET: $t_{\text{target}} = t_{\text{current}} + \Delta t$.
+3. Extracts all due pending events satisfying $t_{\text{scheduled}} \le t_{\text{target}}$, sorted by the deterministic ordering rule.
+4. Advances the simulation clock to $t_{\text{target}}$.
+5. Dispatches events to their registered handlers:
+   - Handlers receive the event and a read-only `MissionExecutionContext` (`metSeconds`, `currentTimestampSeconds`, `stepCount`).
+   - Succeeded events transition to `'EXECUTED'`.
+   - Results are logged into the immutable execution history.
+   - Prevents duplicate execution.
+
+### B. Error Containment Boundary
+If a registered event handler throws an unhandled exception:
+- The error is intercepted within a try/catch boundary.
+- The event's status transitions to `'FAILED'`.
+- The failure message is captured in `EventExecutionResult`.
+- **The scheduler is NOT corrupted.** Subsequent due events continue processing normally.
+
+---
+
+## 12. Phase 3 API Reference
+
+### `operations/missionClock.ts`
+- `validateTimeIncrement(deltaSeconds: number, label?: string): number`
+- `daysToSeconds(days: number): number`
+- `hoursToSeconds(hours: number): number`
+- `minutesToSeconds(minutes: number): number`
+- `metToComponents(metSeconds: number): METComponents`
+- `formatMET(metSeconds: number): string`
+- `createInitialMissionClockState(epochTimestampSeconds?: number, startRunning?: boolean): MissionClockState`
+- `advanceClockState(state: MissionClockState, deltaSeconds: number, forceAdvance?: boolean): MissionClockState`
+- `pauseClockState(state: MissionClockState): MissionClockState`
+- `resumeClockState(state: MissionClockState): MissionClockState`
+- `resetClockState(state: MissionClockState): MissionClockState`
+- `class MissionClock`
+
+### `operations/timeController.ts`
+- `class TimeController`
+  - `advance(durationSeconds: number, options?: AdvanceOptions): TimeStepResult`
+  - `advanceMinutes(minutes: number, options?: AdvanceOptions): TimeStepResult`
+  - `advanceHours(hours: number, options?: AdvanceOptions): TimeStepResult`
+  - `advanceDays(days: number, options?: AdvanceOptions): TimeStepResult`
+  - `pause(): void`, `resume(): void`, `reset(): void`
+
+### `operations/eventScheduler.ts`
+- `compareEvents(a: MissionEvent, b: MissionEvent): number`
+- `class EventScheduler`
+  - `schedule<T>(input: EventScheduleInput<T>, currentMETSeconds?: number): MissionEvent<T>`
+  - `cancel(eventId: string): boolean`
+  - `getEvent(eventId: string): MissionEvent | undefined`
+  - `getPendingEvents(): MissionEvent[]`
+  - `extractDueEvents(targetMETSeconds: number): MissionEvent[]`
+  - `clear(): void`
+
+### `operations/missionEventEngine.ts`
+- `class MissionEventEngine`
+  - `registerHandler<T, R>(eventType: string, handler: MissionEventHandler<T, R>): void`
+  - `unregisterHandler(eventType: string): boolean`
+  - `scheduleEvent<T>(input: EventScheduleInput<T>): MissionEvent<T>`
+  - `cancelEvent(eventId: string): boolean`
+  - `advanceAndProcess(durationSeconds: number, options?: AdvanceAndProcessOptions): TimeStepExecutionReport`
+  - `advanceMinutes(minutes: number): TimeStepExecutionReport`
+  - `advanceHours(hours: number): TimeStepExecutionReport`
+  - `advanceDays(days: number): TimeStepExecutionReport`
+  - `getExecutionHistory(): ReadonlyArray<EventExecutionResult>`
+  - `reset(): void`
+
+---
+
+## 13. Public API Usage Example
+
+```typescript
+import { MissionEventEngine } from './simulation';
+
+// Initialize mission operations engine (running at t = 0)
+const engine = new MissionEventEngine(0, true);
+
+// 1. Register operational event handlers
+engine.registerHandler('COMM_WINDOW', (event, context) => {
+  console.log(`[${context.metSeconds}s] Comm window opened with DSN at ${event.payload.bitrate}`);
+  return { status: 'LOCKED' };
+});
+
+engine.registerHandler('COURSE_CORRECTION', (event, context) => {
+  console.log(`[${context.metSeconds}s] Executing TCM burn: ${event.payload.deltaV} m/s`);
+});
+
+// 2. Schedule operational milestones
+engine.scheduleEvent({
+  id: 'tcm-1',
+  type: 'COURSE_CORRECTION',
+  scheduledTimeSeconds: 86400, // 1 day post-launch
+  payload: { deltaV: 12.5 },
+  priority: 200,
+});
+
+engine.scheduleEvent({
+  id: 'dsn-pass-1',
+  type: 'COMM_WINDOW',
+  scheduledTimeSeconds: 86400, // Identical timestamp; lower priority executes after TCM
+  payload: { bitrate: '25 Mbps' },
+  priority: 100,
+});
+
+// 3. Advance simulation time by 2 days (172,800 seconds)
+const report = engine.advanceDays(2);
+
+console.log(engine.getFormattedMET()); // "T+ 002d 00:00:00"
+console.log(`Processed ${report.eventsProcessedCount} events.`);
+// Output:
+// Processed 2 events (both tcm-1 and dsn-pass-1 executed in exact priority order).
+```
+
+---
+
+## 14. Implemented Scope vs. Future Campaign Features
+
+| Capability | Phase 3 (Implemented) | Future Phases (Deferred) |
+| :--- | :--- | :--- |
+| **Simulation Time Progression** | Deterministic MissionClock & TimeController | Dynamic UI time speed selector slider (Phase 4/UI) |
+| **Event Dispatch** | Priority/FIFO chronological EventScheduler | Campaign scripted narrative events (Phase 5) |
+| **Telemetry & Communications** | Extensible event handler contracts | Deep Space Network ground station modeling (Phase 4) |
+| **Propulsion & Trajectory** | Pure math engines (Phases 1 & 2) + Event triggers | Operational orbital insertion & Jovian tour flybys (Phase 4) |
+| **Science & Surface Recon** | Extensible payloads | Instrument calibration & rover bathymetry scans (Phase 5) |

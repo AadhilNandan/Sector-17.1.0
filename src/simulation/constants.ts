@@ -97,3 +97,9 @@ export const DEFAULT_MASS_MARGIN_PERCENT = 10.0;
 export const DEFAULT_POWER_RESERVE_PERCENT = 20.0;
 export const DEFAULT_MIN_OPERATING_TEMP_KELVIN = 233.15; // -40°C
 export const DEFAULT_MAX_OPERATING_TEMP_KELVIN = 333.15; // +60°C
+
+/**
+ * Mission Operations Constants (Phase 3)
+ */
+export const DEFAULT_MISSION_EPOCH_SECONDS = 0;
+export const DEFAULT_EVENT_PRIORITY = 100;

@@ -326,3 +326,83 @@ export interface SpacecraftValidationReport {
     equilibriumTemperatureCelsius?: number;
   };
 }
+
+/* ========================================================================== */
+/* PHASE 3: MISSION OPERATIONS ENGINE TYPES                                   */
+/* ========================================================================== */
+
+export interface MissionClockState {
+  /** Mission elapsed time (MET) in seconds from mission epoch (MET >= 0) */
+  metSeconds: number;
+  /** Reference epoch timestamp in seconds (e.g. UTC Unix seconds or arbitrary mission origin) */
+  epochTimestampSeconds: number;
+  /** Absolute simulation timestamp: epochTimestampSeconds + metSeconds */
+  currentTimestampSeconds: number;
+  /** Whether the simulation time advancement is actively running */
+  isRunning: boolean;
+  /** Number of discrete time steps executed */
+  stepCount: number;
+}
+
+export type EventStatus = 'PENDING' | 'EXECUTED' | 'CANCELLED' | 'FAILED';
+
+export interface MissionEvent<T = unknown> {
+  /** Unique event identifier */
+  id: string;
+  /** Event classification type */
+  type: string;
+  /** Scheduled execution time in Mission Elapsed Time (MET) seconds */
+  scheduledTimeSeconds: number;
+  /** Immutable event payload data */
+  payload: T;
+  /** Priority ordering (higher integer = higher execution priority at identical timestamp) */
+  priority: number;
+  /** Monotonic sequence order assigned upon scheduling for deterministic FIFO tie-breaking */
+  sequenceNumber: number;
+  /** Current execution status */
+  status: EventStatus;
+  /** Simulation time in MET seconds when the event was scheduled */
+  createdAtSeconds: number;
+}
+
+export interface EventScheduleInput<T = unknown> {
+  id: string;
+  type: string;
+  scheduledTimeSeconds: number;
+  payload?: T;
+  priority?: number;
+}
+
+export interface EventExecutionResult<T = unknown, R = unknown> {
+  eventId: string;
+  eventType: string;
+  scheduledTimeSeconds: number;
+  executedAtSeconds: number;
+  status: 'EXECUTED' | 'FAILED' | 'SKIPPED';
+  success: boolean;
+  payload: T;
+  result?: R;
+  error?: string;
+}
+
+export interface MissionExecutionContext {
+  metSeconds: number;
+  currentTimestampSeconds: number;
+  stepCount: number;
+}
+
+export type MissionEventHandler<T = unknown, R = unknown> = (
+  event: MissionEvent<T>,
+  context: MissionExecutionContext
+) => R | void;
+
+export interface TimeStepExecutionReport {
+  previousTimeSeconds: number;
+  currentTimeSeconds: number;
+  timeAdvancedSeconds: number;
+  eventsProcessedCount: number;
+  executedEvents: EventExecutionResult[];
+  failedEvents: EventExecutionResult[];
+  skippedEvents: EventExecutionResult[];
+  isPaused: boolean;
+}
