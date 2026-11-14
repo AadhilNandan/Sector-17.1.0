@@ -326,6 +326,14 @@ export class SimulationRuntime implements RuntimeCommandInterface {
     }
   }
 
+  /**
+   * Clears any active error from the runtime and snapshot.
+   */
+  public clearError(): void {
+    this.lastError = undefined;
+    this.updateSnapshot();
+  }
+
   public dispose(): void {
     if (this.tickerInterval) {
       clearInterval(this.tickerInterval);
@@ -452,7 +460,29 @@ export class SimulationRuntime implements RuntimeCommandInterface {
     });
 
     // 8. Mission Objectives & Decisions
-    const objectives = this.decisionManager.evaluateObjectives(metSeconds);
+    const evalReports = this.decisionManager.evaluateObjectives(metSeconds);
+    const evalMap = new Map(evalReports.map((r) => [r.objectiveId, r]));
+    const allObjectives = this.decisionManager.getObjectiveEvaluator().getAllObjectives();
+
+    const objectives = allObjectives.map((obj) => {
+      const evalReport = evalMap.get(obj.id);
+      return {
+        id: obj.id,
+        title: obj.title,
+        description: obj.description,
+        priority: obj.priority,
+        state: evalReport?.newState ?? obj.state,
+        progressPercent: evalReport?.progressPercent ?? obj.progressPercent,
+        satisfiesPrerequisites: evalReport?.satisfiesPrerequisites ?? true,
+        unsatisfiedPrerequisites: evalReport?.unsatisfiedPrerequisites ?? [],
+        deadlineMET: obj.deadlineMET,
+        isCompleted: evalReport?.isCompleted ?? obj.state === 'COMPLETED',
+        isFailed: evalReport?.isFailed ?? obj.state === 'FAILED',
+        failureReason: evalReport?.failureReason ?? obj.failureReason,
+        missingEvidenceDescriptions: evalReport?.missingEvidenceDescriptions ?? [],
+      };
+    });
+
     const availableDecisions = this.decisionManager.generateAndValidateOptions(metSeconds);
     const decisionHistory = this.decisionManager.getHistoryTracker().getAllRecords();
 

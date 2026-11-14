@@ -484,5 +484,19 @@ describe('Simulation Runtime & React Integration', () => {
       const snap = runtime.getSnapshot();
       expect(snap.error).toBe('Hardware bus power brownout');
     });
+
+    it('clears active snapshot error via clearError() (Audit Finding MIN-01)', async () => {
+      const runtime = new SimulationRuntime('clear-error-test');
+
+      vi.spyOn(runtime.getFlightComputer(), 'step').mockRejectedValueOnce(
+        new Error('Temporary sensor drift error')
+      );
+
+      await expect(runtime.advanceTime(1)).rejects.toThrow('Temporary sensor drift error');
+      expect(runtime.getSnapshot().error).toBe('Temporary sensor drift error');
+
+      runtime.clearError();
+      expect(runtime.getSnapshot().error).toBeUndefined();
+    });
   });
 });

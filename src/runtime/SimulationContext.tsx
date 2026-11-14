@@ -107,6 +107,7 @@ export function useSimulationTime() {
     pause: () => runtime.pause(),
     resume: () => runtime.resume(),
     advanceTime: (seconds: number) => runtime.advanceTime(seconds),
+    clearError: () => runtime.clearError(),
   };
 }
 

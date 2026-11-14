@@ -23,7 +23,8 @@ import type {
   DecisionOption,
   DecisionRecord,
   DecisionExecutionResult,
-  ObjectiveEvaluationReport,
+  ObjectivePriority,
+  ObjectiveState,
 } from '../simulation/missionDecision/types';
 import type {
   ScienceAnomalyReport,
@@ -83,6 +84,25 @@ export interface ScienceProductsSnapshot {
 }
 
 /**
+ * Enriched objective snapshot for the mission control dashboard.
+ */
+export interface MissionObjectiveSnapshot {
+  readonly id: string;
+  readonly title: string;
+  readonly description: string;
+  readonly priority: ObjectivePriority;
+  readonly state: ObjectiveState;
+  readonly progressPercent: number;
+  readonly satisfiesPrerequisites: boolean;
+  readonly unsatisfiedPrerequisites: readonly string[];
+  readonly deadlineMET?: number;
+  readonly isCompleted: boolean;
+  readonly isFailed: boolean;
+  readonly failureReason?: string;
+  readonly missingEvidenceDescriptions: readonly string[];
+}
+
+/**
  * Immutable simulation snapshot exposed to React components.
  * Referentially stable when underlying simulation state has not mutated.
  */
@@ -100,7 +120,7 @@ export interface SimulationSnapshot {
   readonly storage: StorageSnapshot;
   readonly communications: CommunicationsSnapshot;
   readonly faults: FaultsSnapshot;
-  readonly objectives: readonly ObjectiveEvaluationReport[];
+  readonly objectives: readonly MissionObjectiveSnapshot[];
   readonly availableDecisions: readonly DecisionOption[];
   readonly decisionHistory: readonly DecisionRecord[];
   readonly activeAnomalies: readonly ScienceAnomalyReport[];
@@ -155,6 +175,7 @@ export interface RuntimeCommandInterface {
   pause(): void;
   resume(): void;
   advanceTime(seconds: number): Promise<FlightComputerStepReport>;
+  clearError(): void;
   dispose(): void;
   getAvailableDecisions(): readonly DecisionOption[];
   evaluateDecision(optionId: string): DecisionEvaluationReport;

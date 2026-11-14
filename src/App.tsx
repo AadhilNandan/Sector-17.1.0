@@ -2,12 +2,15 @@ import React from 'react';
 import { RouterProvider } from 'react-router-dom';
 import { router } from './router';
 import { ExpeditionProvider } from './context/ExpeditionContext';
+import { SimulationProvider } from './runtime';
 
 export const App: React.FC = () => {
   return (
-    <ExpeditionProvider>
-      <RouterProvider router={router} />
-    </ExpeditionProvider>
+    <SimulationProvider campaignId="EXPEDITION-V">
+      <ExpeditionProvider>
+        <RouterProvider router={router} />
+      </ExpeditionProvider>
+    </SimulationProvider>
   );
 };
 

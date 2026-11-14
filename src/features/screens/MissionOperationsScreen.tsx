@@ -1,3 +1,21 @@
+/**
+ * SECTOR 17 — Live Mission Operations Dashboard (Phase 6.2)
+ * Primary flight operations console driven entirely by authoritative simulation runtime snapshots.
+ *
+ * DATA SOURCE MAPPING:
+ * - Mission Clock: snapshot.formattedMET & snapshot.metSeconds -> MissionClock / TimeController
+ * - Flight Software State: snapshot.flightState -> MissionExecutionController
+ * - Runtime Lifecycle: snapshot.lifecycle -> SimulationRuntime
+ * - Subsystems Health: snapshot.subsystems -> SubsystemManager
+ * - Power Budget: snapshot.powerBudget -> calculatePowerBudget()
+ * - Thermal Balance: snapshot.thermalModel -> calculateThermalEquilibrium()
+ * - Propulsion Reserves: snapshot.propellantRemainingKg -> PropulsionSubsystem
+ * - SSDR Storage: snapshot.storage -> OnboardStorage
+ * - DSN Communications: snapshot.communications -> CommunicationManager.evaluateVisibility()
+ * - Mission Objectives: snapshot.objectives -> MissionObjectiveEvaluator
+ * - Event History: snapshot.recentEvents -> MissionEventEngine
+ */
+
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { GameHeader } from '../../components/ui/GameHeader';
@@ -5,179 +23,230 @@ import { SceneContainer } from '../../components/ui/SceneContainer';
 import { GamePanel } from '../../components/ui/GamePanel';
 import { GameButton } from '../../components/ui/GameButton';
 import { TransitCruiseScene } from '../../components/scenes/TransitCruiseScene';
-import { useExpedition } from '../../context/ExpeditionContext';
+import { useSimulationSnapshot } from '../../runtime';
 import { sounds } from '../../utils/soundEffects';
 import {
   Activity,
-  Zap,
-  Thermometer,
-  Radio,
-  Fuel,
   ArrowRight,
-  Radar,
-  Flame,
-  Crosshair,
+  Layers,
+  Zap,
+  Radio,
+  Target,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
+
+import { SimulationControlBar } from './operations/SimulationControlBar';
+import { SubsystemsPanel } from './operations/SubsystemsPanel';
+import { PowerThermalPanel } from './operations/PowerThermalPanel';
+import { PropulsionStoragePanel } from './operations/PropulsionStoragePanel';
+import { CommunicationsPanel } from './operations/CommunicationsPanel';
+import { MissionObjectivesPanel } from './operations/MissionObjectivesPanel';
+import { MissionEventLogPanel } from './operations/MissionEventLogPanel';
+
+type TelemetryTab = 'all' | 'engineering' | 'comms' | 'objectives';
 
 export const MissionOperationsScreen: React.FC = () => {
   const navigate = useNavigate();
-  const { systems, missionElapsedTime, triggerSystemScan } = useExpedition();
-  const [activeScan, setActiveScan] = useState(false);
-  const [telemetryMessage, setTelemetryMessage] = useState<string>(
-    'Interplanetary cruise telemetry nominal. Approaching Jovian gravitational sphere of influence.'
-  );
+  const snap = useSimulationSnapshot();
 
-  const handleScan = () => {
-    sounds.playScan();
-    setActiveScan(true);
-    setTelemetryMessage('Scanning Jovian flux tube... Attenuation within safety tolerances.');
-    triggerSystemScan();
-    setTimeout(() => setActiveScan(false), 1200);
+  const [activeTab, setActiveTab] = useState<TelemetryTab>('all');
+  const [viewportExpanded, setViewportExpanded] = useState(false);
+
+  const handleTabChange = (tab: TelemetryTab) => {
+    sounds.playClick(1100);
+    setActiveTab(tab);
   };
 
-  const handleThrusterTrim = () => {
-    sounds.playThruster();
-    setTelemetryMessage('Thrusters trimmed: Ion thrust vector aligned with orbital velocity.');
-  };
-
-  const handleHeadingLock = () => {
-    sounds.playClick();
-    setTelemetryMessage('Heading locked to Europa periapsis approach corridor (Azimuth 084.2°).');
+  const handleProceedToSurface = () => {
+    sounds.playClick(1400);
+    navigate('/surface');
   };
 
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-[#05070B] flex flex-col">
-      {/* Game Header with Mission Clock T+ 12d 04h */}
+    <div className="relative w-screen h-screen overflow-hidden bg-[#05070B] flex flex-col select-none">
+      {/* 1. Mission Header */}
       <GameHeader
-        title="MISSION · EN ROUTE TO EUROPA"
-        subtitle="Interplanetary Cruise Phase · Deep Space Telemetry"
-        icon={<Activity size={18} />}
+        title="SECTOR 17 · LIVE MISSION OPERATIONS"
+        subtitle="EXPEDITION-V — THE EUROPA SURVEY · SPACECRAFT AETHON"
+        icon={<Activity size={18} className="text-[#35C6F4]" />}
         backTo="/trajectory"
         backLabel="TRAJECTORY"
         rightElement={
-          <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/5 border border-white/10 font-mono text-xs text-[#35C6F4] font-bold tracking-widest">
-            <span>{missionElapsedTime}</span>
+          <div className="flex items-center gap-3">
+            {/* Real Simulation MET Badge */}
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/5 border border-white/10 font-mono text-xs text-[#35C6F4] font-bold tracking-widest shadow-inner">
+              <span className="text-[10px] text-[#A5B1C2] uppercase">MET</span>
+              <span>{snap.formattedMET}</span>
+            </div>
           </div>
         }
       />
 
-      {/* Main Viewport Container */}
-      <div className="relative flex-1 w-full h-full overflow-hidden">
-        {/* 2D Spacecraft Cruise Scene */}
-        <SceneContainer>
-          <TransitCruiseScene />
-        </SceneContainer>
+      {/* 2. Top Simulation Controls Bar */}
+      <div className="px-4 py-2 border-b border-white/10 bg-[#080D16]/95 z-30">
+        <SimulationControlBar />
+      </div>
 
-        {/* Floating Systems Status Panel (Left side, matching reference) */}
-        <div className="absolute left-6 md:left-12 top-8 z-20 w-72 sm:w-80">
-          <GamePanel title="Systems" subtitle="Vessel Subsystem Telemetry" className="border-white/15">
-            <div className="space-y-3 font-mono text-xs mb-4">
-              {/* Power */}
-              <div className="flex items-center justify-between py-1.5 border-b border-white/10">
-                <div className="flex items-center gap-2.5">
-                  <span className="w-2 h-2 rounded-full bg-[#31C48D] shadow-[0_0_8px_rgba(49,196,141,0.8)]" />
-                  <Zap size={14} className="text-[#35C6F4]" />
-                  <span className="text-[#F1F5FA]">Power</span>
-                </div>
-                <span className="text-white font-bold">{systems.powerPercent}%</span>
-              </div>
-
-              {/* Thermal */}
-              <div className="flex items-center justify-between py-1.5 border-b border-white/10">
-                <div className="flex items-center gap-2.5">
-                  <span className="w-2 h-2 rounded-full bg-[#31C48D] shadow-[0_0_8px_rgba(49,196,141,0.8)]" />
-                  <Thermometer size={14} className="text-[#F5A623]" />
-                  <span className="text-[#F1F5FA]">Thermal</span>
-                </div>
-                <span className="text-white font-bold">{systems.thermalPercent}%</span>
-              </div>
-
-              {/* Comm */}
-              <div className="flex items-center justify-between py-1.5 border-b border-white/10">
-                <div className="flex items-center gap-2.5">
-                  <span className="w-2 h-2 rounded-full bg-[#31C48D] shadow-[0_0_8px_rgba(49,196,141,0.8)]" />
-                  <Radio size={14} className="text-[#35C6F4]" />
-                  <span className="text-[#F1F5FA]">Comm</span>
-                </div>
-                <span className="text-white font-bold">{systems.commPercent}%</span>
-              </div>
-
-              {/* Fuel */}
-              <div className="flex items-center justify-between py-1.5 border-b border-white/10">
-                <div className="flex items-center gap-2.5">
-                  <span className="w-2 h-2 rounded-full bg-[#31C48D] shadow-[0_0_8px_rgba(49,196,141,0.8)]" />
-                  <Fuel size={14} className="text-[#31C48D]" />
-                  <span className="text-[#F1F5FA]">Fuel</span>
-                </div>
-                <span className="text-white font-bold">{systems.fuelPercent}%</span>
-              </div>
-            </div>
-
-            {/* Quick Contextual Actions (bottom icons in reference) */}
-            <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
-              <button
-                type="button"
-                onClick={handleScan}
-                disabled={activeScan}
-                className="flex-1 flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[#A5B1C2] hover:text-white text-[11px] font-mono uppercase tracking-wider transition-all cursor-pointer"
-                title="Deep Space Radar Sweep"
-              >
-                <Radar size={13} className={activeScan ? 'animate-spin text-[#35C6F4]' : 'text-[#35C6F4]'} />
-                <span>Radar</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleThrusterTrim}
-                className="flex-1 flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[#A5B1C2] hover:text-white text-[11px] font-mono uppercase tracking-wider transition-all cursor-pointer"
-                title="Thruster Trim"
-              >
-                <Flame size={13} className="text-[#F5A623]" />
-                <span>Trim Ion</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleHeadingLock}
-                className="flex-1 flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[#A5B1C2] hover:text-white text-[11px] font-mono uppercase tracking-wider transition-all cursor-pointer"
-                title="Lock Nav Heading"
-              >
-                <Crosshair size={13} className="text-[#31C48D]" />
-                <span>Vector</span>
-              </button>
-            </div>
-
-            {/* Telemetry Status Message */}
-            <div className="mt-3 p-2.5 bg-black/50 rounded-lg border border-white/5 text-[10px] font-mono text-[#A5B1C2]">
-              {telemetryMessage}
-            </div>
-          </GamePanel>
+      {/* 3. Main Dashboard Workspace */}
+      <div className="relative flex-1 w-full h-full overflow-hidden flex flex-col">
+        {/* Background 2D Celestial Viewport Container */}
+        <div
+          className={`absolute inset-0 w-full h-full transition-all duration-500 ${
+            viewportExpanded ? 'opacity-100' : 'opacity-85'
+          }`}
+        >
+          <SceneContainer>
+            <TransitCruiseScene />
+          </SceneContainer>
         </div>
 
-        {/* Bottom-Right Contextual Action: Proceed to Surface Exploration */}
-        <div className="absolute right-6 md:right-12 bottom-8 z-20 w-80 sm:w-96">
-          <GamePanel
-            title="Next Flight Phase"
-            subtitle="Orbital Insertion & Surface Deployment"
-            className="border-white/15"
-          >
-            <p className="font-mono text-xs text-[#A5B1C2] mb-4 leading-relaxed">
-              Orbital deceleration burn complete. Surface lander and rover survey module separation authorized for Europa ice plains.
-            </p>
-
-            <GameButton
-              variant="amber"
-              size="md"
-              fullWidth
-              onClick={() => navigate('/surface')}
-              icon={<ArrowRight size={15} />}
-              iconPosition="right"
-              className="h-11 font-bold text-xs tracking-widest shadow-lg"
+        {/* Viewport Overlay Tabs & Layout Selector */}
+        <div className="absolute top-3 right-4 z-20 flex items-center gap-2">
+          {/* Tab Selector */}
+          <div className="flex items-center p-1 rounded-lg bg-[#080D16]/80 backdrop-blur-md border border-white/10 text-xs font-mono">
+            <button
+              type="button"
+              onClick={() => handleTabChange('all')}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-semibold transition-all cursor-pointer ${
+                activeTab === 'all'
+                  ? 'bg-[#35C6F4]/20 text-[#35C6F4] border border-[#35C6F4]/30'
+                  : 'text-[#A5B1C2] hover:text-white'
+              }`}
             >
-              PROCEED TO SURFACE EXPLORATION
-            </GameButton>
-          </GamePanel>
+              <Layers size={12} />
+              <span className="hidden md:inline">Full HUD</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleTabChange('engineering')}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-semibold transition-all cursor-pointer ${
+                activeTab === 'engineering'
+                  ? 'bg-[#35C6F4]/20 text-[#35C6F4] border border-[#35C6F4]/30'
+                  : 'text-[#A5B1C2] hover:text-white'
+              }`}
+            >
+              <Zap size={12} />
+              <span>Engineering</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleTabChange('comms')}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-semibold transition-all cursor-pointer ${
+                activeTab === 'comms'
+                  ? 'bg-[#35C6F4]/20 text-[#35C6F4] border border-[#35C6F4]/30'
+                  : 'text-[#A5B1C2] hover:text-white'
+              }`}
+            >
+              <Radio size={12} />
+              <span>Comms/Storage</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleTabChange('objectives')}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-semibold transition-all cursor-pointer ${
+                activeTab === 'objectives'
+                  ? 'bg-[#35C6F4]/20 text-[#35C6F4] border border-[#35C6F4]/30'
+                  : 'text-[#A5B1C2] hover:text-white'
+              }`}
+            >
+              <Target size={12} />
+              <span>Objectives</span>
+            </button>
+          </div>
+
+          {/* Toggle Fullscreen Viewport Mode */}
+          <button
+            type="button"
+            onClick={() => setViewportExpanded((prev) => !prev)}
+            className="p-1.5 rounded-lg bg-[#080D16]/80 backdrop-blur-md border border-white/10 text-[#A5B1C2] hover:text-white transition-all cursor-pointer"
+            title={viewportExpanded ? 'Show telemetry panels' : 'Focus celestial viewport'}
+          >
+            {viewportExpanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+          </button>
         </div>
+
+        {/* Telemetry Panels Overlay (Hidden if viewport focus mode is active) */}
+        {!viewportExpanded && (
+          <div className="relative z-10 flex-1 p-4 md:p-6 overflow-y-auto pointer-events-auto">
+            {/* Grid Layout depending on activeTab */}
+            {activeTab === 'all' && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 max-w-[1700px] mx-auto pb-6">
+                {/* Left Column: Subsystems & Power/Thermal (Col 1-4) */}
+                <div className="lg:col-span-4 flex flex-col gap-4">
+                  <SubsystemsPanel />
+                  <PowerThermalPanel />
+                </div>
+
+                {/* Center Column: Viewport Spacer & Propulsion/Storage (Col 5-8) */}
+                <div className="lg:col-span-4 flex flex-col gap-4">
+                  <PropulsionStoragePanel />
+                  <CommunicationsPanel />
+                </div>
+
+                {/* Right Column: Objectives, Event Log & Next Phase (Col 9-12) */}
+                <div className="lg:col-span-4 flex flex-col gap-4">
+                  <MissionObjectivesPanel />
+                  <MissionEventLogPanel />
+
+                  {/* Flight Phase Progression Card */}
+                  <GamePanel
+                    title="Next Flight Phase"
+                    subtitle="Europa Orbital Insertion & Descent"
+                    className="border-white/15"
+                  >
+                    <p className="font-mono text-xs text-[#A5B1C2] mb-3 leading-relaxed">
+                      Telemetry nominal. AETHON is aligned with the Europa approach corridor.
+                      Proceed to surface lander separation and ice-sheet survey when ready.
+                    </p>
+
+                    <GameButton
+                      variant="amber"
+                      size="md"
+                      fullWidth
+                      onClick={handleProceedToSurface}
+                      icon={<ArrowRight size={15} />}
+                      iconPosition="right"
+                      className="h-10 font-bold text-xs tracking-widest shadow-lg"
+                    >
+                      PROCEED TO SURFACE EXPLORATION
+                    </GameButton>
+                  </GamePanel>
+                </div>
+              </div>
+            )}
+
+            {/* Focused View: Engineering */}
+            {activeTab === 'engineering' && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 max-w-[1200px] mx-auto pb-6">
+                <SubsystemsPanel />
+                <PowerThermalPanel />
+                <div className="md:col-span-2">
+                  <PropulsionStoragePanel />
+                </div>
+              </div>
+            )}
+
+            {/* Focused View: Communications & Storage */}
+            {activeTab === 'comms' && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 max-w-[1200px] mx-auto pb-6">
+                <CommunicationsPanel />
+                <PropulsionStoragePanel />
+              </div>
+            )}
+
+            {/* Focused View: Objectives & Events */}
+            {activeTab === 'objectives' && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 max-w-[1200px] mx-auto pb-6">
+                <MissionObjectivesPanel />
+                <MissionEventLogPanel />
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
