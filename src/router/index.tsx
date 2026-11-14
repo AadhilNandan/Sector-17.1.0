@@ -5,9 +5,11 @@ import { SpacecraftWorkshopScreen } from '../features/screens/SpacecraftWorkshop
 import { TrajectoryPlannerScreen } from '../features/screens/TrajectoryPlannerScreen';
 import { MissionOperationsScreen } from '../features/screens/MissionOperationsScreen';
 import { MissionDecisionScreen } from '../features/screens/MissionDecisionScreen';
+import { CampaignOverviewScreen } from '../features/screens/campaign/CampaignOverviewScreen';
 import { SurfaceExplorationScreen } from '../features/screens/SurfaceExplorationScreen';
 import { AnomalyDetectedScreen } from '../features/screens/AnomalyDetectedScreen';
 import { MissionDebriefScreen } from '../features/screens/MissionDebriefScreen';
+import { CampaignRouteGuard } from './CampaignRouteGuard';
 
 export const router = createBrowserRouter([
   {
@@ -35,16 +37,32 @@ export const router = createBrowserRouter([
     element: <MissionDecisionScreen />,
   },
   {
+    path: '/campaign',
+    element: <CampaignOverviewScreen />,
+  },
+  {
     path: '/surface',
-    element: <SurfaceExplorationScreen />,
+    element: (
+      <CampaignRouteGuard>
+        <SurfaceExplorationScreen />
+      </CampaignRouteGuard>
+    ),
   },
   {
     path: '/anomaly',
-    element: <AnomalyDetectedScreen />,
+    element: (
+      <CampaignRouteGuard>
+        <AnomalyDetectedScreen />
+      </CampaignRouteGuard>
+    ),
   },
   {
     path: '/debrief',
-    element: <MissionDebriefScreen />,
+    element: (
+      <CampaignRouteGuard>
+        <MissionDebriefScreen />
+      </CampaignRouteGuard>
+    ),
   },
   {
     path: '*',

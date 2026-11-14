@@ -206,5 +206,13 @@ export class FaultManager {
     this.activeFaults.clear();
     this.faultHistory = [];
   }
+
+  public restoreFaults(active: Fault[], history?: Fault[]): void {
+    this.activeFaults.clear();
+    for (const f of active) {
+      this.activeFaults.set(f.id, { ...f });
+    }
+    this.faultHistory = history ? history.map((f) => ({ ...f })) : active.map((f) => ({ ...f }));
+  }
 }
 

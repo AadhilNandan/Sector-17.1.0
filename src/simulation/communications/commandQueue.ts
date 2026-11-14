@@ -155,4 +155,11 @@ export class CommandQueue {
   public clear(): void {
     this.commands.clear();
   }
+
+  public restoreCommands(commands: CommandPacket[]): void {
+    this.commands.clear();
+    for (const c of commands) {
+      this.commands.set(c.id, { ...c });
+    }
+  }
 }

@@ -172,4 +172,11 @@ export class TelemetryQueue {
     this.sequenceMap.clear();
     this.sequenceCounter = 0;
   }
+
+  public restorePackets(packets: TelemetryPacket[]): void {
+    this.clear();
+    for (const p of packets) {
+      this.queue.set(p.id, { ...p });
+    }
+  }
 }

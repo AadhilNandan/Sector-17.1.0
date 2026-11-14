@@ -205,5 +205,28 @@ export class ScienceDataRegistry {
     this.l1ByL0Id.clear();
     this.l2ByL1Id.clear();
   }
+
+  public restoreProducts(l0: Level0Product[], l1: Level1Product[], l2: ScienceProductLevel2[]): void {
+    this.clear();
+    for (const p of l0) {
+      const cloned = deepFreeze(JSON.parse(JSON.stringify(p)));
+      this.level0Products.set(cloned.id, cloned);
+      this.l0ByPacketId.set(cloned.packetId, cloned.id);
+    }
+    for (const p of l1) {
+      const cloned = deepFreeze(JSON.parse(JSON.stringify(p)));
+      this.level1Products.set(cloned.id, cloned);
+      const existing = this.l1ByL0Id.get(cloned.level0Id) || [];
+      existing.push(cloned.id);
+      this.l1ByL0Id.set(cloned.level0Id, existing);
+    }
+    for (const p of l2) {
+      const cloned = deepFreeze(JSON.parse(JSON.stringify(p)));
+      this.level2Products.set(cloned.id, cloned);
+      const existing = this.l2ByL1Id.get(cloned.level1Id) || [];
+      existing.push(cloned.id);
+      this.l2ByL1Id.set(cloned.level1Id, existing);
+    }
+  }
 }
 

@@ -132,3 +132,27 @@ export function useSimulationDecisions() {
   };
 }
 
+/**
+ * Convenience hook for campaign progression.
+ */
+export function useCampaign() {
+  const runtime = useSimulationRuntime();
+  const campaign = useSimulationSnapshot((s) => s.campaign);
+  const manager = runtime.getCampaignManager();
+
+  return {
+    campaign,
+    manager,
+    currentStageId: campaign?.currentStageId ?? 'CAMPAIGN_INTRO',
+    currentStageStatus: campaign?.currentStageStatus ?? 'ACTIVE',
+    overallProgressPercent: campaign?.overallProgressPercent ?? 0,
+    isCompleted: campaign?.isCampaignCompleted ?? false,
+    isFailed: campaign?.isCampaignFailed ?? false,
+    activeBlockers: campaign?.activeBlockers ?? [],
+    advanceStage: (targetStageId?: any) => manager.advanceToStage(targetStageId),
+    saveCampaign: () => manager.save(),
+    loadCampaign: () => manager.load(),
+    canAccessRoute: (route: string) => manager.canAccessRoute(route),
+  };
+}
+

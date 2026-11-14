@@ -161,4 +161,11 @@ export class OnboardStorage {
   public getAllPackets(): StoragePacket[] {
     return Array.from(this.packets.values()).map((p) => ({ ...p }));
   }
+
+  public restorePackets(packets: StoragePacket[]): void {
+    this.packets.clear();
+    for (const p of packets) {
+      this.packets.set(p.id, { ...p });
+    }
+  }
 }

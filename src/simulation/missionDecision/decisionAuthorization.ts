@@ -257,4 +257,15 @@ export class DecisionAuthorizationEngine {
   public getAllRecords(): DecisionRecord[] {
     return Array.from(this.records.values());
   }
+
+  public clear(): void {
+    this.records.clear();
+  }
+
+  public restoreRecords(records: readonly DecisionRecord[]): void {
+    this.records.clear();
+    for (const r of records) {
+      this.records.set(r.decisionId, { ...r });
+    }
+  }
 }

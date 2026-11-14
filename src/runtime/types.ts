@@ -11,6 +11,7 @@ import type {
   SpacecraftPositionState,
   FlightComputerStepReport,
   Fault,
+  StateTransitionRecord,
 } from '../simulation/flightSoftware/types';
 import type {
   PowerBudgetResult,
@@ -18,6 +19,7 @@ import type {
   ThermalModelResult,
   ThermalModelInput,
   EventExecutionResult,
+  MissionEvent,
 } from '../simulation/types';
 import type {
   DecisionOption,
@@ -31,7 +33,17 @@ import type {
   ScienceAnomalyReport,
   ReasonLevel2Product,
   MaspexLevel2Product,
+  Level0Product,
+  Level1Product,
+  ScienceProductLevel2,
 } from '../simulation/science/types';
+import type {
+  StoragePacket,
+  CommandPacket,
+  TelemetryPacket,
+} from '../simulation/communications/types';
+import type { CampaignSnapshot } from '../campaign/campaignTypes';
+import type { CampaignManager } from '../campaign/campaignManager';
 
 /**
  * Runtime lifecycle states governing the simulation execution orchestrator.
@@ -128,6 +140,7 @@ export interface SimulationSnapshot {
   readonly activeAnomalies: readonly ScienceAnomalyReport[];
   readonly scienceProducts: ScienceProductsSnapshot;
   readonly recentEvents: readonly EventExecutionResult[];
+  readonly campaign?: Readonly<CampaignSnapshot>;
   readonly error?: string;
 }
 
@@ -169,6 +182,52 @@ export interface DecisionEvaluationReport {
 }
 
 /**
+ * Complete serialized state of the authoritative simulation runtime,
+ * capturing the clock, flight computer, subsystems, communications,
+ * science data products, decisions, and event scheduler state.
+ */
+export interface AuthoritativeRuntimeSnapshot {
+  readonly schemaVersion: number;
+  readonly campaignId: string;
+  readonly metSeconds: number;
+  readonly clock: {
+    readonly metSeconds: number;
+    readonly isRunning: boolean;
+    readonly epochTimestampSeconds?: number;
+  };
+  readonly flightComputer: {
+    readonly flightState: MissionExecutionState;
+    readonly stateHistory: StateTransitionRecord[];
+    readonly subsystemStatuses: Record<SubsystemType, SubsystemStatus>;
+    readonly propellantRemainingKg: number;
+    readonly propellantCapacityKg: number;
+    readonly activeFaults: Fault[];
+    readonly faultHistory: Fault[];
+  };
+  readonly communications: {
+    readonly storagePackets: StoragePacket[];
+    readonly commandQueue: CommandPacket[];
+    readonly telemetryQueue: TelemetryPacket[];
+  };
+  readonly science: {
+    readonly level0Products: Level0Product[];
+    readonly level1Products: Level1Product[];
+    readonly level2Products: ScienceProductLevel2[];
+    readonly anomalies: ScienceAnomalyReport[];
+  };
+  readonly decisions: {
+    readonly decisionHistory: readonly DecisionRecord[];
+    readonly authorizedRecords: readonly DecisionRecord[];
+    readonly evidenceItems: readonly DecisionEvidenceItem[];
+  };
+  readonly events: {
+    readonly scheduledEvents: readonly MissionEvent[];
+    readonly sequenceCounter: number;
+    readonly executionHistory: readonly EventExecutionResult[];
+  };
+}
+
+/**
  * Public command interface exposed by the SimulationRuntime to React.
  */
 export interface RuntimeCommandInterface {
@@ -190,4 +249,7 @@ export interface RuntimeCommandInterface {
     total: number;
   };
   getMissionEvents(limit?: number): readonly EventExecutionResult[];
+  getCampaignManager(): CampaignManager;
+  exportSaveSnapshot(): AuthoritativeRuntimeSnapshot;
+  restoreSaveSnapshot(snapshot: AuthoritativeRuntimeSnapshot): void;
 }

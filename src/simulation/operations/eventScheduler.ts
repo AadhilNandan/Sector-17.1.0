@@ -293,4 +293,16 @@ export class EventScheduler {
     this.events.clear();
     this.sequenceCounter = 0;
   }
+
+  public getSequenceCounter(): number {
+    return this.sequenceCounter;
+  }
+
+  public restoreEvents(events: readonly MissionEvent[], sequenceCounter?: number): void {
+    this.clear();
+    for (const e of events) {
+      this.events.set(e.id, { ...e });
+    }
+    this.sequenceCounter = sequenceCounter ?? events.length;
+  }
 }

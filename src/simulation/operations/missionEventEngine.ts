@@ -162,6 +162,10 @@ export class MissionEventEngine {
     return [...this.executionHistory];
   }
 
+  public restoreExecutionHistory(history: readonly EventExecutionResult[]): void {
+    this.executionHistory = history.map((r) => ({ ...r }));
+  }
+
   /**
    * Safely prunes execution history records and delegates event pruning to the scheduler.
    *

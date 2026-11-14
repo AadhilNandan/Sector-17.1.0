@@ -130,6 +130,13 @@ export class PropulsionSubsystem extends BaseSubsystem {
     return this.propellantRemainingKg;
   }
 
+  public setPropellantRemainingKg(kg: number): void {
+    if (typeof kg !== 'number' || !Number.isFinite(kg) || kg < 0) {
+      throw new RangeError(`PropulsionSubsystem.setPropellantRemainingKg: Must be non-negative finite number. Received: ${kg}`);
+    }
+    this.propellantRemainingKg = kg;
+  }
+
   public consumePropellant(kg: number): void {
     if (this.isValvesIsolated) {
       throw new Error('PropulsionSubsystem: Cannot consume propellant while thruster valves are isolated in SAFE mode.');
@@ -371,5 +378,14 @@ export class SubsystemManager {
       statuses[type] = sub.getStatus();
     }
     return statuses as Record<SubsystemType, SubsystemStatus>;
+  }
+
+  public restoreStatuses(statuses: Partial<Record<SubsystemType, SubsystemStatus>>): void {
+    for (const [type, status] of Object.entries(statuses)) {
+      const sub = this.subsystems.get(type as SubsystemType);
+      if (sub && status) {
+        sub.setStatus(status, 'Restored from checkpoint');
+      }
+    }
   }
 }

@@ -218,6 +218,20 @@ export class MissionClock {
     return this.state.isRunning;
   }
 
+  public restoreState(state: Partial<MissionClockState>): void {
+    if (!state || typeof state !== 'object') {
+      throw new TypeError('MissionClock.restoreState: State must be an object.');
+    }
+    this.state = {
+      ...this.state,
+      ...state,
+      metSeconds: state.metSeconds ?? this.state.metSeconds,
+      currentTimestampSeconds:
+        (state.epochTimestampSeconds ?? this.state.epochTimestampSeconds) +
+        (state.metSeconds ?? this.state.metSeconds),
+    };
+  }
+
   public isPaused(): boolean {
     return !this.state.isRunning;
   }

@@ -81,6 +81,20 @@ export const MissionOperationsScreen: React.FC = () => {
               <span>{snap.formattedMET}</span>
             </div>
 
+            {/* Campaign Progression Gateway */}
+            <button
+              type="button"
+              onClick={() => {
+                sounds.playClick(1200);
+                navigate('/campaign');
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F5A623]/15 hover:bg-[#F5A623]/25 border border-[#F5A623]/30 text-[#F5A623] font-mono text-xs font-bold tracking-wider uppercase transition-all cursor-pointer shadow-md"
+              title="Open Expedition Campaign Progression"
+            >
+              <Layers size={13} />
+              <span>Campaign ({snap.campaign?.overallProgressPercent ?? 0}%)</span>
+            </button>
+
             {/* Mission Decisions Gateway */}
             <button
               type="button"

@@ -101,5 +101,12 @@ export class DecisionHistoryTracker {
   public clear(): void {
     this.history.clear();
   }
+
+  public restoreHistory(records: readonly DecisionRecord[]): void {
+    this.clear();
+    for (const r of records) {
+      this.archiveRecord(r);
+    }
+  }
 }
 

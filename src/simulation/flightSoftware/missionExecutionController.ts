@@ -84,6 +84,13 @@ export class MissionExecutionController {
     return this.transitionHistory.map((t) => ({ ...t }));
   }
 
+  public restoreState(state: MissionExecutionState, history?: StateTransitionRecord[]): void {
+    this.currentState = state;
+    if (history) {
+      this.transitionHistory = history.map((t) => ({ ...t }));
+    }
+  }
+
   /* -------------------------------------------------------------------------- */
   /* Mission Objectives Management                                              */
   /* -------------------------------------------------------------------------- */

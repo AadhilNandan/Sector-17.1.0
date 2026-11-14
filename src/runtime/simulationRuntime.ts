@@ -14,6 +14,7 @@ import { calculatePowerBudget } from '../simulation/engineering/powerBudget';
 import { calculateThermalEquilibrium } from '../simulation/engineering/thermalModel';
 import { calculateOneWayLightTime } from '../simulation/communications/signalPropagation';
 import { ASTRONOMICAL_UNIT_METRES } from '../simulation/constants';
+import { CampaignManager } from '../campaign/campaignManager';
 import type { PropulsionSubsystem } from '../simulation/flightSoftware/subsystemManager';
 import type { FlightComputerStepReport } from '../simulation/flightSoftware/types';
 import type {
@@ -41,6 +42,7 @@ import type {
   RuntimeStartOptions,
   DecisionEvaluationReport,
   RuntimeCommandInterface,
+  AuthoritativeRuntimeSnapshot,
 } from './types';
 
 export class SimulationRuntime implements RuntimeCommandInterface {
@@ -53,6 +55,7 @@ export class SimulationRuntime implements RuntimeCommandInterface {
   private scienceManager: ScienceProcessingManager;
   private decisionManager: MissionDecisionManager;
   private eventEngine: MissionEventEngine;
+  private campaignManager!: CampaignManager;
 
   private propellantCapacityKg: number;
   private powerConfig: PowerBudgetInput;
@@ -147,6 +150,13 @@ export class SimulationRuntime implements RuntimeCommandInterface {
       internalHeatDissipationWatts: 320,
       ...(config.thermalConfig as any),
     };
+
+    // Initialize Campaign Progression Manager
+    this.campaignManager = new CampaignManager({
+      campaignId: this.campaignId,
+      initialStageId: 'CAMPAIGN_INTRO',
+    });
+    this.campaignManager.attachRuntime(this);
 
     // 3. Initial snapshot generation and registration (Fix C-02)
     try {
@@ -341,6 +351,7 @@ export class SimulationRuntime implements RuntimeCommandInterface {
     }
 
     this.lifecycle = 'COMPLETED';
+    this.campaignManager?.detachRuntime();
     SimulationRuntime.activeInstances.delete(this.campaignId);
 
     this.updateSnapshot();
@@ -542,6 +553,7 @@ export class SimulationRuntime implements RuntimeCommandInterface {
         totalCount: reasonProducts.length + maspexProducts.length,
       },
       recentEvents,
+      campaign: this.campaignManager?.getSnapshot(),
       error: this.lastError,
     };
   }
@@ -674,5 +686,136 @@ export class SimulationRuntime implements RuntimeCommandInterface {
 
   public getEventEngine(): MissionEventEngine {
     return this.eventEngine;
+  }
+
+  public getCampaignManager(): CampaignManager {
+    return this.campaignManager;
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* Authoritative State Export & Restoration (CRIT-01)                         */
+  /* -------------------------------------------------------------------------- */
+
+  public exportSaveSnapshot(): AuthoritativeRuntimeSnapshot {
+    const met = this.flightComputer.getCurrentMETSeconds();
+    const clockState = this.eventEngine.getTimeController().getClockState();
+
+    const fswController = this.flightComputer.getExecutionController();
+    const propSub = this.flightComputer.getSubsystemManager().getSubsystem('PROPULSION') as PropulsionSubsystem;
+    const faultManager = this.flightComputer.getFaultManager();
+
+    const commStorage = this.commManager.getStorage();
+    const commandQueue = this.commManager.getCommandQueue();
+    const telemetryQueue = this.commManager.getTelemetryQueue();
+
+    const scienceRegistry = this.scienceManager.getDataRegistry();
+    const anomalyDetector = this.scienceManager.getAnomalyDetector();
+
+    const authEngine = this.decisionManager.getAuthorizationEngine();
+    const historyTracker = this.decisionManager.getHistoryTracker();
+    const evidenceManager = this.decisionManager.getEvidenceManager();
+
+    const scheduler = this.eventEngine.getScheduler();
+
+    return {
+      schemaVersion: 1,
+      campaignId: this.campaignId,
+      metSeconds: met,
+      clock: {
+        metSeconds: clockState.metSeconds,
+        isRunning: clockState.isRunning,
+        epochTimestampSeconds: clockState.epochTimestampSeconds,
+      },
+      flightComputer: {
+        flightState: fswController.getState(),
+        stateHistory: fswController.getTransitionHistory(),
+        subsystemStatuses: this.flightComputer.getSubsystemManager().getStatuses(),
+        propellantRemainingKg: propSub?.getPropellantRemainingKg() ?? 0,
+        propellantCapacityKg: this.propellantCapacityKg,
+        activeFaults: faultManager.getActiveFaults(),
+        faultHistory: faultManager.getFaultHistory(),
+      },
+      communications: {
+        storagePackets: commStorage.getAllPackets(),
+        commandQueue: commandQueue.getAllCommands(),
+        telemetryQueue: telemetryQueue.getAllPackets(),
+      },
+      science: {
+        level0Products: scienceRegistry.getAllLevel0(),
+        level1Products: scienceRegistry.getAllLevel1(),
+        level2Products: scienceRegistry.getAllLevel2(),
+        anomalies: anomalyDetector.getAllAnomalies(),
+      },
+      decisions: {
+        decisionHistory: historyTracker.getAllRecords(),
+        authorizedRecords: authEngine.getAllRecords(),
+        evidenceItems: [...evidenceManager.getAllEvidence()],
+      },
+      events: {
+        scheduledEvents: scheduler.getAllEvents(),
+        sequenceCounter: scheduler.getSequenceCounter(),
+        executionHistory: this.eventEngine.getExecutionHistory(),
+      },
+    };
+  }
+
+  public restoreSaveSnapshot(snapshot: AuthoritativeRuntimeSnapshot): void {
+    if (!snapshot || typeof snapshot !== 'object') {
+      throw new TypeError('restoreSaveSnapshot: snapshot must be an object.');
+    }
+    if (snapshot.schemaVersion !== 1) {
+      throw new Error(`restoreSaveSnapshot: Unsupported snapshot schemaVersion '${snapshot.schemaVersion}'.`);
+    }
+
+    // 1. Restore Mission Clock and TimeController
+    this.eventEngine.getTimeController().restoreState({
+      metSeconds: snapshot.clock.metSeconds,
+      isRunning: snapshot.clock.isRunning,
+      epochTimestampSeconds: snapshot.clock.epochTimestampSeconds,
+    });
+
+    // 2. Restore Flight Computer & Subsystems
+    this.flightComputer.getExecutionController().restoreState(
+      snapshot.flightComputer.flightState,
+      snapshot.flightComputer.stateHistory
+    );
+    this.flightComputer.getSubsystemManager().restoreStatuses(snapshot.flightComputer.subsystemStatuses);
+    const propSub = this.flightComputer.getSubsystemManager().getSubsystem('PROPULSION') as PropulsionSubsystem;
+    if (propSub && typeof snapshot.flightComputer.propellantRemainingKg === 'number') {
+      propSub.setPropellantRemainingKg(snapshot.flightComputer.propellantRemainingKg);
+    }
+    this.flightComputer.getFaultManager().restoreFaults(
+      snapshot.flightComputer.activeFaults,
+      snapshot.flightComputer.faultHistory
+    );
+
+    // 3. Restore Communications
+    this.commManager.getStorage().restorePackets(snapshot.communications.storagePackets);
+    this.commManager.getCommandQueue().restoreCommands(snapshot.communications.commandQueue);
+    this.commManager.getTelemetryQueue().restorePackets(snapshot.communications.telemetryQueue);
+
+    // 4. Restore Science
+    this.scienceManager.getDataRegistry().restoreProducts(
+      snapshot.science.level0Products,
+      snapshot.science.level1Products,
+      snapshot.science.level2Products
+    );
+    this.scienceManager.getAnomalyDetector().restoreAnomalies(snapshot.science.anomalies);
+
+    // 5. Restore Decisions & Evidence
+    this.decisionManager.getHistoryTracker().restoreHistory(snapshot.decisions.decisionHistory);
+    this.decisionManager.getAuthorizationEngine().clear();
+    this.decisionManager.getAuthorizationEngine().restoreRecords(snapshot.decisions.authorizedRecords);
+    this.decisionManager.getEvidenceManager().restoreEvidence(snapshot.decisions.evidenceItems);
+
+    // 6. Restore Event Engine & Scheduler
+    this.eventEngine.getScheduler().restoreEvents(
+      snapshot.events.scheduledEvents,
+      snapshot.events.sequenceCounter
+    );
+    this.eventEngine.restoreExecutionHistory(snapshot.events.executionHistory);
+
+    // 7. Refresh current snapshot and notify listeners
+    this.updateSnapshot();
   }
 }

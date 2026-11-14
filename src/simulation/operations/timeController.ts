@@ -64,6 +64,10 @@ export class TimeController {
     this.clock.reset();
   }
 
+  public restoreState(state: Parameters<MissionClock['restoreState']>[0]): void {
+    this.clock.restoreState(state);
+  }
+
   /**
    * Advances simulation time by requested seconds.
    *
@@ -110,5 +114,9 @@ export class TimeController {
 
   public advanceDays(days: number, options: AdvanceOptions = {}): TimeStepResult {
     return this.advance(daysToSeconds(days), options);
+  }
+
+  public getMissionClock(): MissionClock {
+    return this.clock;
   }
 }

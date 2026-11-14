@@ -240,5 +240,13 @@ export class DecisionEvidenceManager {
     this.evidenceStore.clear();
     this.engineeringSnapshot = undefined;
   }
+
+  public restoreEvidence(items: readonly DecisionEvidenceItem[], snapshot?: SpacecraftEngineeringSnapshot): void {
+    this.evidenceStore.clear();
+    for (const item of items) {
+      this.evidenceStore.set(item.id.trim(), item);
+    }
+    this.engineeringSnapshot = snapshot ? { ...snapshot } : undefined;
+  }
 }
 

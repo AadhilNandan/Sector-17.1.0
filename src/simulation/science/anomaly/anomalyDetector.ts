@@ -399,4 +399,11 @@ export class AnomalyDetector {
   public clear(): void {
     this.detectedAnomalies.clear();
   }
+
+  public restoreAnomalies(anomalies: ScienceAnomalyReport[]): void {
+    this.detectedAnomalies.clear();
+    for (const a of anomalies) {
+      this.detectedAnomalies.set(a.id, { ...a });
+    }
+  }
 }
