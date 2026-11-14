@@ -73,7 +73,8 @@ export class DecisionAuthorizationEngine {
     decisionId: string,
     approved: boolean,
     reason: string,
-    currentMET: number
+    currentMET: number,
+    options?: { bypassFeasibilityCheck?: boolean }
   ): DecisionRecord {
     const record = this.records.get(decisionId.trim());
     if (!record) {
@@ -108,6 +109,16 @@ export class DecisionAuthorizationEngine {
     record.authorizationReason = reason.trim();
 
     if (approved) {
+      if (
+        !options?.bypassFeasibilityCheck &&
+        record.option.validationResult &&
+        (record.option.validationResult.status === 'INFEASIBLE' ||
+          record.option.validationResult.status === 'INCOMPLETE')
+      ) {
+        throw new Error(
+          `DecisionAuthorizationEngine.authorize: Cannot approve decision '${decisionId}' with validation status '${record.option.validationResult.status}'.`
+        );
+      }
       record.status = 'APPROVED';
       if (this.eventEngine) {
         this.eventEngine.scheduleEvent({

@@ -165,6 +165,7 @@ describe('Mission Decision Core Integration', () => {
   });
 
   it('aborts execution during pre-flight revalidation if spacecraft transitions to SAFE_MODE', async () => {
+    flightComputer.getSubsystemManager().getSubsystem('SCIENCE')?.setStatus('NOMINAL');
     const met = 700;
     const options = decisionManager.generateAndValidateOptions(met);
     const surveyOption = options.find((o) => o.category === 'CONTINUE_INVESTIGATION')!;
@@ -457,7 +458,9 @@ describe('Mission Decision Core Integration', () => {
       };
 
       const proposed = decisionManager.proposeDecision(excessivePropOption, 500);
-      decisionManager.authorizeDecision(proposed.decisionId, true, 'Approved', 505);
+      decisionManager.authorizeDecision(proposed.decisionId, true, 'Approved', 505, {
+        bypassFeasibilityCheck: true,
+      });
 
       const execResult = await decisionManager.executeDecision(proposed.decisionId, 510);
       expect(execResult.success).toBe(false);
@@ -508,7 +511,9 @@ describe('Mission Decision Core Integration', () => {
       };
 
       const proposed = decisionManager.proposeDecision(excessiveStorageOpt, 700);
-      decisionManager.authorizeDecision(proposed.decisionId, true, 'Approved', 705);
+      decisionManager.authorizeDecision(proposed.decisionId, true, 'Approved', 705, {
+        bypassFeasibilityCheck: true,
+      });
 
       const execResult = await decisionManager.executeDecision(proposed.decisionId, 710);
       expect(execResult.success).toBe(false);

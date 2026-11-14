@@ -229,9 +229,10 @@ export class MissionDecisionManager {
     decisionId: string,
     approved: boolean,
     reason: string,
-    currentMET: number
+    currentMET: number,
+    options?: { bypassFeasibilityCheck?: boolean }
   ): DecisionRecord {
-    const record = this.authorizationEngine.authorize(decisionId, approved, reason, currentMET);
+    const record = this.authorizationEngine.authorize(decisionId, approved, reason, currentMET, options);
     this.historyTracker.archiveRecord(record);
     return record;
   }
@@ -240,6 +241,7 @@ export class MissionDecisionManager {
    * Executes an approved decision through the flight computer and avionics.
    */
   public async executeDecision(decisionId: string, currentMET: number): Promise<DecisionExecutionResult> {
+    this.syncEngineeringSnapshot(currentMET);
     const result = await this.executor.executeDecision(decisionId, currentMET);
     const record = this.authorizationEngine.getRecord(decisionId);
     if (record) {

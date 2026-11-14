@@ -485,6 +485,7 @@ export class SimulationRuntime implements RuntimeCommandInterface {
 
     const availableDecisions = this.decisionManager.generateAndValidateOptions(metSeconds);
     const decisionHistory = this.decisionManager.getHistoryTracker().getAllRecords();
+    const evidenceItems = this.decisionManager.getEvidenceManager().getAllEvidence();
 
     // 9. Science Registry Products & Anomalies
     const allL2 = this.scienceManager.getDataRegistry().getAllLevel2();
@@ -533,6 +534,7 @@ export class SimulationRuntime implements RuntimeCommandInterface {
       objectives,
       availableDecisions,
       decisionHistory,
+      evidenceItems,
       activeAnomalies,
       scienceProducts: {
         reasonCount: reasonProducts.length,

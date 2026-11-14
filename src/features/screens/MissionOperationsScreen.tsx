@@ -28,6 +28,7 @@ import { sounds } from '../../utils/soundEffects';
 import {
   Activity,
   ArrowRight,
+  Compass,
   Layers,
   Zap,
   Radio,
@@ -79,6 +80,20 @@ export const MissionOperationsScreen: React.FC = () => {
               <span className="text-[10px] text-[#A5B1C2] uppercase">MET</span>
               <span>{snap.formattedMET}</span>
             </div>
+
+            {/* Mission Decisions Gateway */}
+            <button
+              type="button"
+              onClick={() => {
+                sounds.playClick(1200);
+                navigate('/decisions');
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#35C6F4]/15 hover:bg-[#35C6F4]/25 border border-[#35C6F4]/30 text-[#35C6F4] font-mono text-xs font-bold tracking-wider uppercase transition-all cursor-pointer shadow-md"
+              title="Open Mission Decision & Execution Station"
+            >
+              <Compass size={13} />
+              <span>Decisions ({snap.availableDecisions.length})</span>
+            </button>
           </div>
         }
       />

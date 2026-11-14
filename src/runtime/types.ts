@@ -23,6 +23,7 @@ import type {
   DecisionOption,
   DecisionRecord,
   DecisionExecutionResult,
+  DecisionEvidenceItem,
   ObjectivePriority,
   ObjectiveState,
 } from '../simulation/missionDecision/types';
@@ -123,6 +124,7 @@ export interface SimulationSnapshot {
   readonly objectives: readonly MissionObjectiveSnapshot[];
   readonly availableDecisions: readonly DecisionOption[];
   readonly decisionHistory: readonly DecisionRecord[];
+  readonly evidenceItems: readonly DecisionEvidenceItem[];
   readonly activeAnomalies: readonly ScienceAnomalyReport[];
   readonly scienceProducts: ScienceProductsSnapshot;
   readonly recentEvents: readonly EventExecutionResult[];

@@ -118,10 +118,12 @@ export function useSimulationDecisions() {
   const runtime = useSimulationRuntime();
   const availableDecisions = useSimulationSnapshot((s) => s.availableDecisions);
   const decisionHistory = useSimulationSnapshot((s) => s.decisionHistory);
+  const evidenceItems = useSimulationSnapshot((s) => s.evidenceItems);
 
   return {
     availableDecisions,
     decisionHistory,
+    evidenceItems,
     evaluateDecision: (id: string) => runtime.evaluateDecision(id),
     proposeDecision: (id: string) => runtime.proposeDecision(id),
     authorizeDecision: (id: string, approved: boolean, reason?: string) =>

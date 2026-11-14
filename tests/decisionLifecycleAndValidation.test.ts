@@ -275,6 +275,44 @@ describe('Decision Lifecycle and Validation', () => {
     }).toThrow(Error);
   });
 
+  it('strictly rejects authorization approval of INFEASIBLE or INCOMPLETE decisions at engine level', () => {
+    const infeasibleOpt: DecisionOption = {
+      id: 'opt-infeasible-engine-test',
+      category: 'DEPLOY_LANDER',
+      title: 'Infeasible Lander Descent',
+      description: 'Lander not equipped',
+      evidenceReferences: [],
+      prerequisites: [],
+      resourceRequirements: {},
+      riskAssessment: {
+        compositeRiskScore: 90,
+        highestSeverity: 'CRITICAL',
+        hasHardConstraintViolation: true,
+        risks: [],
+        isAcceptableForExecution: false,
+        evaluationMET: 1000,
+      },
+      validationResult: {
+        status: 'INFEASIBLE',
+        reasons: ['Hardware not equipped'],
+        missingResourceMetrics: [],
+        constraintViolations: ['HARD_CONSTRAINT'],
+        validatedAtMET: 1000,
+      },
+    };
+
+    authEngine.propose(infeasibleOpt, 1000);
+
+    // Attempting to approve an infeasible decision throws error
+    expect(() => {
+      authEngine.authorize(infeasibleOpt.id, true, 'Approved by lead', 1005);
+    }).toThrow(/Cannot approve decision .* with validation status 'INFEASIBLE'/);
+
+    // Rejection of an infeasible decision is permitted
+    const rejected = authEngine.authorize(infeasibleOpt.id, false, 'Rejected due to infeasibility', 1006);
+    expect(rejected.status).toBe('REJECTED');
+  });
+
   it('archives immutable, frozen decision snapshots into history', () => {
     const opt: DecisionOption = {
       id: 'opt-archive-test',

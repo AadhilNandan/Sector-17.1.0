@@ -4,6 +4,7 @@ import { MissionSelectionScreen } from '../features/screens/MissionSelectionScre
 import { SpacecraftWorkshopScreen } from '../features/screens/SpacecraftWorkshopScreen';
 import { TrajectoryPlannerScreen } from '../features/screens/TrajectoryPlannerScreen';
 import { MissionOperationsScreen } from '../features/screens/MissionOperationsScreen';
+import { MissionDecisionScreen } from '../features/screens/MissionDecisionScreen';
 import { SurfaceExplorationScreen } from '../features/screens/SurfaceExplorationScreen';
 import { AnomalyDetectedScreen } from '../features/screens/AnomalyDetectedScreen';
 import { MissionDebriefScreen } from '../features/screens/MissionDebriefScreen';
@@ -28,6 +29,10 @@ export const router = createBrowserRouter([
   {
     path: '/operations',
     element: <MissionOperationsScreen />,
+  },
+  {
+    path: '/decisions',
+    element: <MissionDecisionScreen />,
   },
   {
     path: '/surface',
