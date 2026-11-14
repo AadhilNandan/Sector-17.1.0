@@ -602,8 +602,204 @@ console.log(`Processed ${report.eventsProcessedCount} events.`);
 
 | Capability | Phase 3 (Implemented) | Future Phases (Deferred) |
 | :--- | :--- | :--- |
-| **Simulation Time Progression** | Deterministic MissionClock & TimeController | Dynamic UI time speed selector slider (Phase 4/UI) |
+| **Simulation Time Progression** | Deterministic MissionClock & TimeController | Dynamic UI time speed selector slider (Phase 5/UI) |
 | **Event Dispatch** | Priority/FIFO chronological EventScheduler | Campaign scripted narrative events (Phase 5) |
-| **Telemetry & Communications** | Extensible event handler contracts | Deep Space Network ground station modeling (Phase 4) |
-| **Propulsion & Trajectory** | Pure math engines (Phases 1 & 2) + Event triggers | Operational orbital insertion & Jovian tour flybys (Phase 4) |
-| **Science & Surface Recon** | Extensible payloads | Instrument calibration & rover bathymetry scans (Phase 5) |
+| **Telemetry & Communications** | Ground stations, Link budget, DSN visibility, Queues (Phase 4) | Interactive UI comm dashboards (Phase 5/UI) |
+| **Propulsion & Trajectory** | Pure math engines (Phases 1 & 2) + Event triggers | Operational orbital insertion & Jovian tour flybys (Phase 5) |
+| **Science & Surface Recon** | Onboard mass memory & downlink queues (Phase 4) | Level 0-2 science data pipelines & rover milestones (Phase 5) |
+
+---
+
+# Phase 4: Ground Segment & Deep-Space Communications
+
+The `src/simulation/communications/` package models Earth-based deep-space tracking stations, antenna visibility geometry, speed-of-light propagation delays, physical RF link budgets, onboard solid-state mass memory storage, command uplink queues, and telemetry downlink streaming.
+
+---
+
+## 16. Communications Architecture & Mathematical Foundations
+
+### A. Speed-of-Light Signal Propagation
+Signals propagate across interplanetary space at the speed of light in vacuum ($c = 299,792,458 \text{ m/s}$):
+- **One-Way Light Time (OWLT):**
+  $$\tau_{\text{OWLT}} = \frac{d}{c}$$
+- **Round-Trip Light Time (RTT / RTLT):**
+  $$\tau_{\text{RTT}} = 2 \cdot \tau_{\text{OWLT}} = \frac{2d}{c}$$
+
+> **Important Distinction:** Transmission duration ($\Delta t_{\text{tx}} = \frac{8 \cdot \text{sizeBytes}}{R_{\text{bps}}}$) is the duration required for the transmitter to modulate and emit the packet waveform. Propagation delay ($\tau_{\text{OWLT}}$) is the physical transit time across distance $d$. A packet's final bit arrives at AETHON at:
+> $$t_{\text{arrival}} = t_{\text{tx\_start}} + \Delta t_{\text{tx}} + \tau_{\text{OWLT}}$$
+
+---
+
+### B. RF Link Budget Equations
+Follows ITU-R, CCSDS, and NASA Deep Space Network (DSN) Telecommunications Link Design standards:
+
+1. **Free-Space Path Loss (FSPL):**
+   $$\text{FSPL} = \left(\frac{4\pi d}{\lambda}\right)^2 = \left(\frac{4\pi d f}{c}\right)^2$$
+   $$\text{FSPL}_{\text{dB}} = 20 \log_{10}(d) + 20 \log_{10}(f) + 20 \log_{10}\left(\frac{4\pi}{c}\right)$$
+2. **Parabolic Dish Antenna Gain:**
+   $$G = \eta \left(\frac{\pi D}{\lambda}\right)^2 = \eta \left(\frac{\pi D f}{c}\right)^2$$
+   $$G_{\text{dBi}} = 10 \log_{10}(\eta) + 20 \log_{10}\left(\frac{\pi D f}{c}\right)$$
+   Where $D$ is aperture diameter $[\text{m}]$, and $\eta$ is aperture illumination efficiency ($0 < \eta \le 1$, default $0.65$).
+3. **Equivalent Isotropically Radiated Power (EIRP):**
+   $$\text{EIRP}_{\text{dBW}} = P_{t\text{,dBW}} + G_{t\text{,dBi}} - L_{t\text{,dB}}$$
+4. **Received Power ($P_r$):**
+   $$P_{r\text{,dBW}} = \text{EIRP}_{\text{dBW}} - \text{FSPL}_{\text{dB}} + G_{r\text{,dBi}} - L_{\text{rx,dB}} - L_{\text{atm,dB}} - L_{\text{point,dB}}$$
+   $$P_r = 10^{(P_{r\text{,dBW}} / 10)} \quad [\text{Watts}]$$
+5. **Thermal Noise Spectral Density ($N_0$):**
+   $$N_0 = k_B \cdot T_{\text{sys}} \quad [\text{W/Hz}]$$
+   $$N_{0\text{,dBW/Hz}} = 10 \log_{10}(k_B \cdot T_{\text{sys}}) \approx -228.60 + 10 \log_{10}(T_{\text{sys}})$$
+   Where $k_B = 1.380649 \times 10^{-23} \text{ J/K}$ (Boltzmann constant) and $T_{\text{sys}}$ is system noise temperature in Kelvin.
+6. **Carrier-to-Noise Density Ratio ($C/N_0$):**
+   $$\left(\frac{C}{N_0}\right)_{\text{dB-Hz}} = P_{r\text{,dBW}} - N_{0\text{,dBW/Hz}}$$
+7. **Energy Per Bit to Noise Density Ratio ($E_b/N_0$):**
+   $$\left(\frac{E_b}{N_0}\right)_{\text{dB}} = \left(\frac{C}{N_0}\right)_{\text{dB-Hz}} - 10 \log_{10}(R_b)$$
+   Where $R_b$ is transmission bit rate in bits/second.
+8. **Operational Link Margin:**
+   $$\text{Margin}_{\text{dB}} = \left(\frac{E_b}{N_0}\right)_{\text{achieved}} - \left(\frac{E_b}{N_0}\right)_{\text{required}}$$
+9. **Maximum Achievable Bit Rate ($R_{b\text{,max}}$):**
+   $$R_{b\text{,max}} = 10^{\frac{(C/N_0)_{\text{dB-Hz}} - (E_b/N_0)_{\text{req,dB}} - \text{Margin}_{\text{req,dB}}}{10}} \quad [\text{bps}]$$
+10. **Theoretical Shannon Channel Capacity:**
+    $$C_{\text{Shannon}} = B \log_2\left(1 + \frac{P_r}{N_0 B}\right) \quad [\text{bps}]$$
+
+---
+
+## 17. Ground Station & Visibility Models
+
+### A. Ground Station Model (`groundStations.ts`)
+Each tracking station enforces physical constraints:
+- Latitude in $[-90^\circ, +90^\circ]$, Longitude in $[-180^\circ, +180^\circ]$.
+- Antenna diameter $> 0\text{ m}$, Transmit power $\ge 0\text{ W}$, Receiver noise temp $> 0\text{ K}$.
+- Horizon mask elevation constraint $[0^\circ, 90^\circ)$ (default $10^\circ$).
+- Planned maintenance and blackout window schedules.
+- **Deep Space Network (DSN) Illustrative Stations:**
+  - Goldstone (DSS-14 70m, California: $35.43^\circ\text{N}, 116.89^\circ\text{W}$)
+  - Madrid (DSS-63 70m, Spain: $40.43^\circ\text{N}, 4.25^\circ\text{W}$)
+  - Canberra (DSS-43 70m, Australia: $35.40^\circ\text{S}, 148.98^\circ\text{E}$)
+  *(Explicitly labeled `isIllustrative: true` for simulation gameplay).*
+
+### B. Geometric Visibility (`communicationWindows.ts`)
+- Topocentric elevation angle $E$ from station $(\phi_s, \lambda_s)$ to target $(\phi_t, \lambda_t)$:
+  $$\cos\theta = \sin\phi_s \sin\phi_t + \cos\phi_s \cos\phi_t \cos(\lambda_t - \lambda_s)$$
+  $$\tan E = \frac{\cos\theta - R_E / r}{\sin\theta}$$
+- Visibility is granted if and only if:
+  1. $E \ge \text{minElevationDeg}$ (clears local horizon mask).
+  2. Station is operational (not in maintenance blackout at current MET).
+
+---
+
+## 18. Onboard Data Storage & Transmission Queues
+
+### A. Solid-State Mass Recorder (SSMR) (`onboardStorage.ts`)
+- Strict byte-level capacity accounting (`totalCapacityBytes`, `usedStorageBytes`, `availableStorageBytes`).
+- Partitions: `engineering`, `science`, and `critical`.
+- **Zero Silent Loss Guarantee:** Writing a packet exceeding available capacity throws `CapacityExceededError`. Packets are never silently dropped.
+- **Safe Lifecycle:** Packets transition through `STORED` $\to$ `QUEUED` $\to$ `TRANSMITTING` $\to$ `TRANSMITTED` $\to$ `ACKNOWLEDGED`. Packets are purged from storage only upon verified Earth acknowledgment.
+
+### B. Command Uplink Queue (`commandQueue.ts`)
+- Earth-to-spacecraft command sequencing.
+- **Arrival Gating Invariant:** A command cannot execute on AETHON before:
+  $$t_{\text{arrival}} = t_{\text{tx\_start}} + t_{\text{tx\_duration}} + \tau_{\text{OWLT}}$$
+- `getArrivedCommands(currentMET)` returns only arrived commands sorted by priority descending.
+
+### C. Telemetry Downlink Queue (`telemetryQueue.ts`)
+- Spacecraft-to-Earth priority streaming (`critical` > `science` > `engineering`, FIFO tie-breaker).
+- **Time-Stepped Partial Transfer:** When a communication window closes midway through a transfer, bytes transferred so far are preserved, the packet is flagged `INTERRUPTED`, and transmission automatically resumes on the next window pass.
+
+---
+
+## 19. MissionEventEngine Integration
+
+The communication manager integrates seamlessly with `MissionEventEngine`:
+- `COMM_WINDOW_OPEN`: Fired when a ground station acquires visibility.
+- `COMM_WINDOW_CLOSE`: Fired when station visibility ends.
+- `UPLINK_COMMAND_ARRIVED`: Fired when a command finishes interplanetary transit and arrives at AETHON.
+- `DOWNLINK_TRANSMISSION_STARTED`: Fired when telemetry begins downlink.
+- `DOWNLINK_DATA_RECEIVED`: Fired when downlinked data arrives at Earth ground station.
+- `COMMUNICATION_FAILURE`: Fired on link deficit or transmission disruption.
+
+---
+
+## 20. Public API Usage Example
+
+```typescript
+import {
+  CommunicationManager,
+  MissionEventEngine,
+  COMM_EVENT_TYPES,
+  ASTRONOMICAL_UNIT_METRES,
+} from './simulation';
+
+// 1. Initialize operations engine and communications manager
+const engine = new MissionEventEngine(0, true);
+const comms = new CommunicationManager();
+comms.attachEventEngine(engine);
+
+// 2. Register event handlers
+engine.registerHandler(COMM_EVENT_TYPES.WINDOW_OPEN, (event) => {
+  console.log(`[T+ ${event.scheduledTimeSeconds}s] Comm window opened: ${event.payload.stationId}`);
+});
+
+engine.registerHandler(COMM_EVENT_TYPES.UPLINK_ARRIVED, (event) => {
+  console.log(`[T+ ${event.scheduledTimeSeconds}s] Command arrived at AETHON: ${event.payload.commandId}`);
+});
+
+// 3. Store and queue scientific observation onboard
+comms.getStorage().storeData({
+  id: 'obs-europa-surface-01',
+  category: 'science',
+  sizeBytes: 50_000,
+  priority: 150,
+});
+
+comms.getTelemetryQueue().enqueue({
+  id: 'obs-europa-surface-01',
+  category: 'science',
+  payload: { instrument: 'ICE_RADAR', depthM: 250 },
+  sizeBytes: 50_000,
+  priority: 150,
+});
+
+// 4. Queue Earth-to-Spacecraft command
+comms.getCommandQueue().enqueueCommand({
+  id: 'cmd-tcm-burn-1',
+  type: 'COURSE_CORRECTION_BURN',
+  payload: { deltaVMps: 15.2 },
+  priority: 200,
+  scheduledTxTimeMET: 1000,
+  uplinkDataRateBps: 1000,
+  distanceMetres: 5.2 * ASTRONOMICAL_UNIT_METRES, // Jupiter distance
+});
+
+// 5. Advance simulation step
+const target = {
+  subSpacecraftLatitudeDeg: 35.4,
+  subSpacecraftLongitudeDeg: -116.9, // in view of Goldstone
+  distanceMetres: 5.2 * ASTRONOMICAL_UNIT_METRES,
+};
+
+const spacecraft = {
+  transmitPowerWatts: 20.0,
+  antennaGainDbi: 46.5,
+};
+
+comms.processStep(3600, 3600, target, spacecraft);
+engine.advanceAndProcess(3600);
+```
+
+---
+
+## 21. Scientific & Engineering Parameter Classification
+
+| Parameter / Formulation | Classification | Source / Justification |
+| :--- | :--- | :--- |
+| **Speed of Light ($c$)** | `VERIFIED` | $299,792,458\text{ m/s}$ (Exact SI / CODATA standard) |
+| **Boltzmann Constant ($k_B$)** | `VERIFIED` | $1.380649 \times 10^{-23}\text{ J/K}$ (Exact SI 2019 standard) |
+| **Astronomical Unit ($\text{AU}$)** | `VERIFIED` | $149,597,870,700\text{ m}$ (IAU 2012 Resolution B2) |
+| **Free-Space Path Loss** | `VERIFIED` | Standard electromagnetic wave attenuation equation $(4\pi d / \lambda)^2$ |
+| **Parabolic Antenna Gain** | `VERIFIED` | Classical Cassegrain antenna aperture equation $\eta (\pi D / \lambda)^2$ |
+| **DSN Station Coordinates** | `VERIFIED` | Publicly published geographic locations of Goldstone, Madrid, and Canberra |
+| **DSN Receiver Noise Temp** | `SIMPLIFIED` | Nominal $18.5 - 20\text{ K}$ cryogenic LNA benchmark (actual varies by weather and elevation) |
+| **Earth Central Elevation Model** | `SIMPLIFIED` | Spherical Earth geometric horizon ($R_E = 6,371\text{ km}$); omits atmospheric refraction |
+| **Required Link Margin** | `CONFIGURABLE` | Default $3.0\text{ dB}$ (standard NASA deep-space flight rule) |
+| **Required $E_b/N_0$** | `CONFIGURABLE` | Default $2.5\text{ dB}$ (typical for CCSDS Turbo/LDPC rate 1/2 forward error correction) |
+| **Onboard SSMR Capacity** | `CONFIGURABLE` | Default $128\text{ GB}$ (customizable per spacecraft design) |
