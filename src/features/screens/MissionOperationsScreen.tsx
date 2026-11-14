@@ -44,8 +44,9 @@ import { PropulsionStoragePanel } from './operations/PropulsionStoragePanel';
 import { CommunicationsPanel } from './operations/CommunicationsPanel';
 import { MissionObjectivesPanel } from './operations/MissionObjectivesPanel';
 import { MissionEventLogPanel } from './operations/MissionEventLogPanel';
+import { NavigationPanel } from './operations/NavigationPanel';
 
-type TelemetryTab = 'all' | 'engineering' | 'comms' | 'objectives';
+type TelemetryTab = 'all' | 'engineering' | 'navigation' | 'comms' | 'objectives';
 
 export const MissionOperationsScreen: React.FC = () => {
   const navigate = useNavigate();
@@ -162,6 +163,19 @@ export const MissionOperationsScreen: React.FC = () => {
 
             <button
               type="button"
+              onClick={() => handleTabChange('navigation')}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-semibold transition-all cursor-pointer ${
+                activeTab === 'navigation'
+                  ? 'bg-[#35C6F4]/20 text-[#35C6F4] border border-[#35C6F4]/30'
+                  : 'text-[#A5B1C2] hover:text-white'
+              }`}
+            >
+              <Compass size={12} />
+              <span>Navigation</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => handleTabChange('comms')}
               className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-semibold transition-all cursor-pointer ${
                 activeTab === 'comms'
@@ -210,8 +224,9 @@ export const MissionOperationsScreen: React.FC = () => {
                   <PowerThermalPanel />
                 </div>
 
-                {/* Center Column: Viewport Spacer & Propulsion/Storage (Col 5-8) */}
+                {/* Center Column: Navigation & Propulsion/Storage (Col 5-8) */}
                 <div className="lg:col-span-4 flex flex-col gap-4">
+                  <NavigationPanel />
                   <PropulsionStoragePanel />
                   <CommunicationsPanel />
                 </div>
@@ -224,12 +239,12 @@ export const MissionOperationsScreen: React.FC = () => {
                   {/* Flight Phase Progression Card */}
                   <GamePanel
                     title="Next Flight Phase"
-                    subtitle="Europa Orbital Insertion & Descent"
+                    subtitle="Europa Reconnaissance & Lander Descent"
                     className="border-white/15"
                   >
                     <p className="font-mono text-xs text-[#A5B1C2] mb-3 leading-relaxed">
-                      Telemetry nominal. AETHON is aligned with the Europa approach corridor.
-                      Proceed to surface lander separation and ice-sheet survey when ready.
+                      Telemetry nominal. Carrier AETHON is in Jovian orbit conducting Europa flybys.
+                      Proceed to separate surface lander deployment and near-vacuum ice survey when ready.
                     </p>
 
                     <GameButton
@@ -256,6 +271,14 @@ export const MissionOperationsScreen: React.FC = () => {
                 <div className="md:col-span-2">
                   <PropulsionStoragePanel />
                 </div>
+              </div>
+            )}
+
+            {/* Focused View: Navigation & Orbit */}
+            {activeTab === 'navigation' && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 max-w-[1200px] mx-auto pb-6">
+                <NavigationPanel />
+                <PropulsionStoragePanel />
               </div>
             )}
 

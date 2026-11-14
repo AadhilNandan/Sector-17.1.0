@@ -301,7 +301,7 @@ export const CAMPAIGN_STAGE_CONFIGS: Record<CampaignStageId, CampaignStageConfig
     order: 8,
     title: 'Jupiter System Arrival',
     subtitle: 'Jovian Orbit Insertion (JOI)',
-    description: 'Execute main engine deceleration burn for Jupiter orbital capture.',
+    description: 'Execute main engine deceleration burn for Jupiter orbital capture into a resonant tour orbit.',
     associatedRoute: '/operations',
     entryRequirements: [],
     completionRequirements: [
@@ -313,8 +313,11 @@ export const CAMPAIGN_STAGE_CONFIGS: Record<CampaignStageId, CampaignStageConfig
         isMandatory: true,
         evaluator: (ctx) => {
           const captureDone =
+            ctx.processedEventTypes.has('JUPITER_ORBIT_INSERTION_COMPLETE') ||
+            ctx.processedEventIds.has('JUPITER_ORBIT_INSERTION_COMPLETE') ||
             ctx.processedEventTypes.has('ORBIT_INSERTION_COMPLETE') ||
-            ctx.processedEventIds.has('ORBIT_INSERTION_COMPLETE');
+            ctx.processedEventIds.has('ORBIT_INSERTION_COMPLETE') ||
+            (ctx.snapshot?.navigation?.jupiterCapture.isCaptured ?? false);
           return {
             satisfied: captureDone,
             reason: !captureDone ? 'Awaiting Jupiter Orbit Insertion burn' : undefined,
@@ -323,15 +326,20 @@ export const CAMPAIGN_STAGE_CONFIGS: Record<CampaignStageId, CampaignStageConfig
       },
     ],
     requiredObjectiveIds: [],
-    relevantEventTypes: ['ORBIT_INSERTION_COMPLETE', 'JUPITER_CAPTURE_CONFIRMED'],
+    relevantEventTypes: [
+      'JUPITER_ORBIT_INSERTION_COMPLETE',
+      'ORBIT_INSERTION_COMPLETE',
+      'JUPITER_CAPTURE_CONFIRMED',
+      'JUPITER_ARRIVAL',
+    ],
   },
 
   EUROPA_RECONNAISSANCE: {
     stageId: 'EUROPA_RECONNAISSANCE',
     order: 9,
-    title: 'Europa Reconnaissance',
-    subtitle: 'Orbital Sounding & Atmospheric Sampling',
-    description: 'Close flybys utilizing REASON ice-penetrating radar and MASPEX plume mass spectrometer.',
+    title: 'Europa Reconnaissance & Flybys',
+    subtitle: 'Orbital Sounding & Plume Sampling',
+    description: 'Conduct targeted flybys from Jovian orbit utilizing REASON ice-penetrating radar and MASPEX plume spectrometer. AETHON remains in Jupiter orbit.',
     associatedRoute: '/operations',
     entryRequirements: [],
     completionRequirements: [
@@ -347,6 +355,8 @@ export const CAMPAIGN_STAGE_CONFIGS: Record<CampaignStageId, CampaignStageConfig
           const completed =
             obj1?.state === 'COMPLETED' ||
             (ctx.snapshot?.scienceProducts.totalCount ?? 0) >= 1 ||
+            (ctx.snapshot?.navigation?.europaFlyby.reconnaissanceDataAcquired ?? false) ||
+            ctx.processedEventTypes.has('RECONNAISSANCE_DATA_ACQUIRED') ||
             ctx.processedEventTypes.has('EUROPA_FLYBY_COMPLETE') ||
             ctx.processedEventIds.has('EUROPA_FLYBY_COMPLETE');
           return {
@@ -357,7 +367,7 @@ export const CAMPAIGN_STAGE_CONFIGS: Record<CampaignStageId, CampaignStageConfig
       },
     ],
     requiredObjectiveIds: ['EXP-V-OBJ-01'],
-    relevantEventTypes: ['EUROPA_FLYBY_COMPLETE', 'SCIENCE_DATA_PROCESSED'],
+    relevantEventTypes: ['EUROPA_FLYBY_COMPLETE', 'RECONNAISSANCE_DATA_ACQUIRED', 'SCIENCE_DATA_PROCESSED'],
   },
 
   SURFACE_MISSION_PREPARATION: {
@@ -365,7 +375,7 @@ export const CAMPAIGN_STAGE_CONFIGS: Record<CampaignStageId, CampaignStageConfig
     order: 10,
     title: 'Surface Mission Preparation',
     subtitle: 'Landing Site Targeting & Descent Planning',
-    description: 'Select landing zone based on subsurface radar profiles and verify lander health.',
+    description: 'Select landing zone based on subsurface radar profiles and verify separate lander package readiness.',
     associatedRoute: '/decisions',
     entryRequirements: [],
     completionRequirements: [
@@ -379,6 +389,7 @@ export const CAMPAIGN_STAGE_CONFIGS: Record<CampaignStageId, CampaignStageConfig
           const siteReady =
             ctx.processedEventTypes.has('LANDING_SITE_SELECTED') ||
             ctx.processedEventIds.has('LANDING_SITE_SELECTED') ||
+            (ctx.snapshot?.navigation?.lander.flightState !== 'STOWED' && ctx.snapshot?.navigation?.lander !== undefined) ||
             (ctx.snapshot?.decisionHistory.some(
               (h) => h.option.category === 'DEPLOY_LANDER' || h.decisionId.includes('lander')
             ) ?? false);
@@ -396,20 +407,23 @@ export const CAMPAIGN_STAGE_CONFIGS: Record<CampaignStageId, CampaignStageConfig
   LANDER_DEPLOYMENT: {
     stageId: 'LANDER_DEPLOYMENT',
     order: 11,
-    title: 'Lander Deployment & Descent',
-    subtitle: 'Autonomous Deorbit, Descent & Landing (EDL)',
-    description: 'Separate surface package and guide terminal rocket descent to ice surface.',
+    title: 'Lander Deployment & Powered Descent',
+    subtitle: 'Autonomous Near-Vacuum Deorbit & Powered Descent',
+    description: 'Separate independent lander package and execute terminal rocket descent to Europa ice surface without atmospheric deceleration.',
     associatedRoute: '/decisions',
     entryRequirements: [],
     completionRequirements: [
       {
         id: 'req-lander-touchdown',
-        title: 'Surface Package Touchdown Confirmed',
-        description: 'Telemetry establishes stable surface communication.',
+        title: 'Surface Package Soft Touchdown Confirmed',
+        description: 'Independent lander package executes rocket powered descent and confirms soft touchdown.',
         type: 'EVENT_PROCESSED',
         isMandatory: true,
         evaluator: (ctx) => {
           const landed =
+            ctx.processedEventTypes.has('LANDER_TOUCHDOWN') ||
+            ctx.processedEventIds.has('LANDER_TOUCHDOWN') ||
+            ctx.snapshot?.navigation?.lander.flightState === 'TOUCHDOWN' ||
             ctx.processedEventTypes.has('LANDER_DEPLOYMENT_COMPLETE') ||
             ctx.processedEventIds.has('LANDER_DEPLOYMENT_COMPLETE') ||
             (ctx.snapshot?.decisionHistory.some((h) => h.option.category === 'DEPLOY_LANDER') ?? false);
@@ -421,16 +435,22 @@ export const CAMPAIGN_STAGE_CONFIGS: Record<CampaignStageId, CampaignStageConfig
       },
     ],
     requiredObjectiveIds: [],
-    relevantEventTypes: ['LANDER_DEPLOYED', 'LANDER_DEPLOYMENT_COMPLETE'],
+    relevantEventTypes: [
+      'LANDER_DEPLOYED',
+      'LANDER_DEPLOYMENT_COMPLETE',
+      'LANDER_DESCENT_STARTED',
+      'LANDER_TOUCHDOWN',
+    ],
     failureConditions: [
       {
         id: 'fail-lander-crash',
-        description: 'Lander descent propulsion failure.',
+        description: 'Lander terminal descent propulsion failure or crash.',
         evaluator: (ctx) => ({
           triggered:
             ctx.processedEventTypes.has('LANDER_DESCENT_FAILURE') ||
-            ctx.processedEventIds.has('LANDER_DESCENT_FAILURE'),
-          failureReason: 'Lander terminal descent radar lock lost prior to touchdown.',
+            ctx.processedEventIds.has('LANDER_DESCENT_FAILURE') ||
+            ctx.snapshot?.navigation?.lander.flightState === 'CRASHED',
+          failureReason: 'Lander terminal descent propulsion failure or excessive touchdown velocity.',
         }),
       },
     ],

@@ -87,6 +87,54 @@ export class MissionEventEngine {
   }
 
   /**
+   * Immediately dispatches, executes and records an event at current simulation MET.
+   */
+  public emitImmediateEvent<T = unknown, R = unknown>(input: EventScheduleInput<T>): EventExecutionResult<T, R> {
+    const scheduled = this.scheduler.schedule(input, input.scheduledTimeSeconds);
+    const context: MissionExecutionContext = {
+      metSeconds: scheduled.scheduledTimeSeconds,
+      currentTimestampSeconds: this.timeController.getClockState().currentTimestampSeconds,
+      stepCount: this.timeController.getClockState().stepCount,
+    };
+
+    const handler = this.handlers.get(scheduled.type) as MissionEventHandler<T, R> | undefined;
+    let handlerResult: R | void = undefined;
+    if (handler) {
+      try {
+        handlerResult = handler(scheduled, context);
+      } catch (err) {
+        scheduled.status = 'FAILED';
+        const failureResult: EventExecutionResult<T, R> = {
+          eventId: scheduled.id,
+          eventType: scheduled.type,
+          scheduledTimeSeconds: scheduled.scheduledTimeSeconds,
+          executedAtSeconds: scheduled.scheduledTimeSeconds,
+          status: 'FAILED',
+          success: false,
+          payload: scheduled.payload as T,
+          error: err instanceof Error ? err.message : String(err),
+        };
+        this.executionHistory.push(failureResult as EventExecutionResult);
+        return failureResult;
+      }
+    }
+
+    scheduled.status = 'EXECUTED';
+    const successResult: EventExecutionResult<T, R> = {
+      eventId: scheduled.id,
+      eventType: scheduled.type,
+      scheduledTimeSeconds: scheduled.scheduledTimeSeconds,
+      executedAtSeconds: scheduled.scheduledTimeSeconds,
+      status: 'EXECUTED',
+      success: true,
+      payload: scheduled.payload as T,
+      result: handlerResult as R,
+    };
+    this.executionHistory.push(successResult as EventExecutionResult);
+    return successResult;
+  }
+
+  /**
    * Returns whether time advancement is currently active (re-entrancy lock engaged).
    */
   public isAdvanceLocked(): boolean {

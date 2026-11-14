@@ -44,6 +44,13 @@ import type {
 } from '../simulation/communications/types';
 import type { CampaignSnapshot } from '../campaign/campaignTypes';
 import type { CampaignManager } from '../campaign/campaignManager';
+import type {
+  NavigationSnapshot,
+  NavigationSerializedState,
+  ManeuverExecutionResult,
+  ManeuverValidationReport,
+} from '../simulation/navigation/types';
+import type { NavigationManager } from '../simulation/navigation/navigationManager';
 
 /**
  * Runtime lifecycle states governing the simulation execution orchestrator.
@@ -141,6 +148,7 @@ export interface SimulationSnapshot {
   readonly scienceProducts: ScienceProductsSnapshot;
   readonly recentEvents: readonly EventExecutionResult[];
   readonly campaign?: Readonly<CampaignSnapshot>;
+  readonly navigation?: Readonly<NavigationSnapshot>;
   readonly error?: string;
 }
 
@@ -225,6 +233,7 @@ export interface AuthoritativeRuntimeSnapshot {
     readonly sequenceCounter: number;
     readonly executionHistory: readonly EventExecutionResult[];
   };
+  readonly navigation?: NavigationSerializedState;
 }
 
 /**
@@ -250,6 +259,10 @@ export interface RuntimeCommandInterface {
   };
   getMissionEvents(limit?: number): readonly EventExecutionResult[];
   getCampaignManager(): CampaignManager;
+  getNavigationManager(): NavigationManager;
+  validateNavigationManeuver(maneuverId: string): ManeuverValidationReport;
+  executeNavigationManeuver(maneuverId: string): Promise<ManeuverExecutionResult>;
+  triggerReconnaissanceScan(): { success: boolean; bytesGenerated: number; reason?: string };
   exportSaveSnapshot(): AuthoritativeRuntimeSnapshot;
   restoreSaveSnapshot(snapshot: AuthoritativeRuntimeSnapshot): void;
 }

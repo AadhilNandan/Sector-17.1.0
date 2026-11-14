@@ -156,3 +156,27 @@ export function useCampaign() {
   };
 }
 
+/**
+ * Convenience hook for mission navigation and orbital maneuvers.
+ */
+export function useNavigation() {
+  const runtime = useSimulationRuntime();
+  const navigation = useSimulationSnapshot((s) => s.navigation);
+
+  return {
+    navigation,
+    currentPhase: navigation?.currentPhase ?? 'PRE_LAUNCH',
+    currentOrbit: navigation?.currentOrbit,
+    heliocentricTrajectory: navigation?.heliocentricTrajectory,
+    jupiterCapture: navigation?.jupiterCapture,
+    europaFlyby: navigation?.europaFlyby,
+    lander: navigation?.lander,
+    availableManeuvers: navigation?.availableManeuvers ?? [],
+    executedManeuvers: navigation?.executedManeuvers ?? [],
+    lastValidationReport: navigation?.lastValidationReport,
+    validateManeuver: (id: string) => runtime.validateNavigationManeuver(id),
+    executeManeuver: (id: string) => runtime.executeNavigationManeuver(id),
+    triggerReconnaissanceScan: () => runtime.triggerReconnaissanceScan(),
+  };
+}
+

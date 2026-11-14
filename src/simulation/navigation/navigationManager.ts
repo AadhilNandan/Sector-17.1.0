@@ -1,0 +1,678 @@
+/**
+ * SECTOR 17 — Navigation Manager (Master Orchestrator)
+ * Coordinates astrodynamic models, orbital state propagation, maneuver validation,
+ * resource integration with flight software, science product triggers,
+ * and authoritative save/restore serialization.
+ */
+
+import { MU_EARTH, MU_SUN } from '../constants';
+import {
+  AETHON_DRY_MASS_KG,
+  AETHON_PROPELLANT_CAPACITY_KG,
+  AETHON_MAIN_ENGINE_ISP_SECONDS,
+  AETHON_MAIN_ENGINE_THRUST_NEWTONS,
+  AETHON_MIN_PROPELLANT_MARGIN_PERCENT,
+  RADIUS_EARTH_METRES,
+} from './constants';
+import {
+  createOrbitalElements,
+  validateManeuverFeasibility,
+} from './orbitalCalculations';
+import {
+  getTrajectoryModel,
+} from './heliocentricTrajectory';
+import {
+  computeJupiterCaptureState,
+  executeJupiterOrbitInsertion,
+  validateJupiterOrbitInsertion,
+} from './jupiterCaptureEngine';
+import {
+  createDefaultEuropaFlybyState,
+  evaluateEuropaRelativeMotion,
+} from './europaReconnaissanceEngine';
+import {
+  createStowedLanderState,
+  deployLanderAsset,
+  simulatePoweredDescent,
+} from './landerDescentEngine';
+import {
+  getDefaultManeuverCatalog,
+} from './maneuverPlanner';
+import type {
+  NavigationSnapshot,
+  NavigationSerializedState,
+  NavigationPhase,
+  CentralBody,
+  OrbitalElements,
+  HeliocentricTrajectoryModel,
+  JupiterCaptureState,
+  EuropaFlybyState,
+  LanderState,
+  ManeuverPlan,
+  ManeuverExecutionResult,
+  ManeuverValidationReport,
+} from './types';
+import type { FlightComputer } from '../flightSoftware/flightComputer';
+import type { PropulsionSubsystem } from '../flightSoftware/subsystemManager';
+import type { MissionEventEngine } from '../operations/missionEventEngine';
+import type { ScienceProcessingManager } from '../science/scienceProcessingManager';
+import type { CommunicationManager } from '../communications/communicationManager';
+
+export class NavigationManager {
+  private currentPhase: NavigationPhase = 'PRE_LAUNCH';
+  private centralBody: CentralBody = 'EARTH';
+  private currentOrbit: OrbitalElements;
+  private heliocentricTrajectory: HeliocentricTrajectoryModel;
+  private jupiterCapture: JupiterCaptureState;
+  private europaFlyby: EuropaFlybyState;
+  private lander: LanderState;
+  private plannedManeuvers: ManeuverPlan[];
+  private executedManeuvers: ManeuverExecutionResult[] = [];
+  private totalDeltaVExpendedMps: number = 0;
+  private totalPropellantBurnedKg: number = 0;
+  private lastValidationReport?: ManeuverValidationReport;
+
+  // External Connected Systems
+  private flightComputer?: FlightComputer;
+  private eventEngine?: MissionEventEngine;
+  private scienceManager?: ScienceProcessingManager;
+  private commManager?: CommunicationManager;
+
+  constructor() {
+    // Initial parking orbit around Earth (400 km LEO circular)
+    const rLeo = RADIUS_EARTH_METRES + 400_000;
+    this.currentOrbit = createOrbitalElements('EARTH', rLeo, rLeo, MU_EARTH, 0.497, 0);
+
+    this.heliocentricTrajectory = getTrajectoryModel('REALISTIC_DIRECT');
+    this.jupiterCapture = computeJupiterCaptureState();
+    this.europaFlyby = createDefaultEuropaFlybyState();
+    this.lander = createStowedLanderState();
+    this.plannedManeuvers = getDefaultManeuverCatalog();
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* Dependency Ingestion Hooks                                                 */
+  /* -------------------------------------------------------------------------- */
+
+  public attachFlightComputer(fc: FlightComputer): void {
+    this.flightComputer = fc;
+    // Mark GNC subsystem as NOMINAL once navigation engine is online
+    const gnc = fc.getSubsystemManager().getSubsystem('GNC');
+    if (gnc && gnc.getStatus() === 'OFF') {
+      gnc.setStatus('NOMINAL');
+    }
+  }
+
+  public attachEventEngine(engine: MissionEventEngine): void {
+    this.eventEngine = engine;
+  }
+
+  public attachScienceManager(sm: ScienceProcessingManager): void {
+    this.scienceManager = sm;
+  }
+
+  public attachCommunicationManager(cm: CommunicationManager): void {
+    this.commManager = cm;
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* Navigation State Queries                                                   */
+  /* -------------------------------------------------------------------------- */
+
+  public getSnapshot(): NavigationSnapshot {
+    return {
+      currentPhase: this.currentPhase,
+      centralBody: this.centralBody,
+      currentOrbit: this.currentOrbit,
+      heliocentricTrajectory: this.heliocentricTrajectory,
+      jupiterCapture: this.jupiterCapture,
+      europaFlyby: this.europaFlyby,
+      lander: this.lander,
+      availableManeuvers: [...this.plannedManeuvers],
+      executedManeuvers: [...this.executedManeuvers],
+      lastValidationReport: this.lastValidationReport,
+      totalDeltaVExpendedMps: this.totalDeltaVExpendedMps,
+      totalPropellantBurnedKg: this.totalPropellantBurnedKg,
+    };
+  }
+
+  public getCurrentPhase(): NavigationPhase {
+    return this.currentPhase;
+  }
+
+  public getLanderState(): LanderState {
+    return this.lander;
+  }
+
+  public getEuropaFlybyState(): EuropaFlybyState {
+    return this.europaFlyby;
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* Maneuver Feasibility & Validation                                          */
+  /* -------------------------------------------------------------------------- */
+
+  public validateManeuver(maneuverId: string): ManeuverValidationReport {
+    const plan = this.plannedManeuvers.find((m) => m.id === maneuverId);
+    if (!plan) {
+      const missingReport: ManeuverValidationReport = {
+        status: 'FAIL',
+        isFeasible: false,
+        reasons: [`Maneuver plan with id "${maneuverId}" not found in catalog.`],
+        requiredDeltaVMps: 0,
+        requiredPropellantKg: 0,
+        availablePropellantKg: 0,
+        propellantMarginKg: 0,
+        burnDurationSeconds: 0,
+        initialMassKg: AETHON_DRY_MASS_KG,
+        finalMassKg: AETHON_DRY_MASS_KG,
+      };
+      this.lastValidationReport = missingReport;
+      return missingReport;
+    }
+
+    if (plan.isExecuted) {
+      const alreadyReport: ManeuverValidationReport = {
+        status: 'WARNING',
+        isFeasible: false,
+        reasons: [`Maneuver "${plan.title}" has already been executed.`],
+        requiredDeltaVMps: plan.deltaVMps,
+        requiredPropellantKg: plan.estimatedPropellantKg,
+        availablePropellantKg: this.getPropellantRemainingKg(),
+        propellantMarginKg: 0,
+        burnDurationSeconds: plan.estimatedBurnDurationSeconds,
+        initialMassKg: AETHON_DRY_MASS_KG,
+        finalMassKg: AETHON_DRY_MASS_KG,
+      };
+      this.lastValidationReport = alreadyReport;
+      return alreadyReport;
+    }
+
+    // Check specific maneuver types
+    if (plan.type === 'TRANS_JOVIAN_INJECTION') {
+      const propRemaining = this.getPropellantRemainingKg();
+      const requiredPropellantKg = 15.0; // Upper stage insertion with attitude separation propellant
+      const isFeasible =
+        propRemaining >= requiredPropellantKg && !this.isPropulsionIsolated() && this.isEngineNominal();
+      const report: ManeuverValidationReport = {
+        status: isFeasible ? 'PASS' : 'FAIL',
+        isFeasible,
+        reasons: isFeasible
+          ? ['Trans-Jovian Injection launch vehicle upper-stage profile verified.']
+          : ['Cannot execute injection burn: propellant or engine constraints unmet.'],
+        requiredDeltaVMps: plan.deltaVMps,
+        requiredPropellantKg,
+        availablePropellantKg: propRemaining,
+        propellantMarginKg: propRemaining - requiredPropellantKg,
+        burnDurationSeconds: plan.estimatedBurnDurationSeconds,
+        initialMassKg: AETHON_DRY_MASS_KG + propRemaining,
+        finalMassKg: AETHON_DRY_MASS_KG + propRemaining - requiredPropellantKg,
+      };
+      this.lastValidationReport = report;
+      return report;
+    }
+
+    if (plan.type === 'JUPITER_ORBIT_INSERTION') {
+      const propRemaining = this.getPropellantRemainingKg();
+      const valvesIsolated = this.isPropulsionIsolated();
+      const engineNominal = this.isEngineNominal();
+
+      const report = validateJupiterOrbitInsertion(this.jupiterCapture, propRemaining, {
+        areValvesIsolated: valvesIsolated,
+        isEngineNominal: engineNominal,
+      });
+      this.lastValidationReport = report;
+      return report;
+    }
+
+    if (plan.type === 'LANDER_POWERED_DESCENT') {
+      const isLanderReady = this.lander.flightState === 'DEPLOYED' || this.lander.flightState === 'DEORBITING';
+      const reasons: string[] = [];
+      let status: 'PASS' | 'FAIL' = 'PASS';
+
+      if (!isLanderReady) {
+        status = 'FAIL';
+        reasons.push(`Lander must be DEPLOYED before initiating powered descent (current: ${this.lander.flightState}).`);
+      }
+      if (this.lander.propellantRemainingKg < 380) {
+        status = 'FAIL';
+        reasons.push(`Lander propellant insufficient for soft touchdown.`);
+      }
+
+      const report: ManeuverValidationReport = {
+        status,
+        isFeasible: status === 'PASS',
+        reasons: reasons.length ? reasons : ['Lander powered descent verified. Bipropellant margins nominal.'],
+        requiredDeltaVMps: plan.deltaVMps,
+        requiredPropellantKg: 382.5,
+        availablePropellantKg: this.lander.propellantRemainingKg,
+        propellantMarginKg: this.lander.propellantRemainingKg - 382.5,
+        burnDurationSeconds: plan.estimatedBurnDurationSeconds,
+        initialMassKg: this.lander.totalMassKg,
+        finalMassKg: this.lander.dryMassKg + (this.lander.propellantRemainingKg - 382.5),
+      };
+      this.lastValidationReport = report;
+      return report;
+    }
+
+    // General AETHON maneuver validation
+    const prop = this.getPropellantRemainingKg();
+    const valvesIsolated = this.isPropulsionIsolated();
+    const engineNominal = this.isEngineNominal();
+
+    const report = validateManeuverFeasibility(
+      plan.deltaVMps,
+      AETHON_DRY_MASS_KG,
+      prop,
+      AETHON_MAIN_ENGINE_ISP_SECONDS,
+      AETHON_MAIN_ENGINE_THRUST_NEWTONS,
+      {
+        areValvesIsolated: valvesIsolated,
+        isEngineNominal: engineNominal,
+        requiredMinMarginKg: AETHON_PROPELLANT_CAPACITY_KG * AETHON_MIN_PROPELLANT_MARGIN_PERCENT,
+      }
+    );
+    this.lastValidationReport = report;
+    return report;
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* Maneuver Execution                                                         */
+  /* -------------------------------------------------------------------------- */
+
+  public async executeManeuver(
+    maneuverId: string,
+    currentMET: number
+  ): Promise<ManeuverExecutionResult> {
+    const planIndex = this.plannedManeuvers.findIndex((m) => m.id === maneuverId);
+    if (planIndex === -1) {
+      throw new Error(`Cannot execute maneuver: "${maneuverId}" not found.`);
+    }
+
+    const plan = this.plannedManeuvers[planIndex];
+    const validation = this.validateManeuver(maneuverId);
+
+    if (!validation.isFeasible) {
+      const failureResult: ManeuverExecutionResult = {
+        success: false,
+        maneuverId: plan.id,
+        maneuverType: plan.type,
+        executedAtMET: currentMET,
+        actualDeltaVMps: 0,
+        propellantConsumedKg: 0,
+        validationReport: validation,
+        failureReason: validation.reasons.join('; '),
+      };
+      this.executedManeuvers.push(failureResult);
+      return failureResult;
+    }
+
+    // Handle specific maneuver branches
+    if (plan.type === 'TRANS_JOVIAN_INJECTION') {
+      // Consume propellant if not using upper stage, transition phase to HELIOCENTRIC_CRUISE
+      this.consumeAethonPropellant(validation.requiredPropellantKg);
+      this.currentPhase = 'HELIOCENTRIC_CRUISE';
+      this.centralBody = 'SUN';
+      this.currentOrbit = createOrbitalElements(
+        'SUN',
+        this.heliocentricTrajectory.departureRadiusMetres,
+        this.heliocentricTrajectory.arrivalRadiusMetres,
+        MU_SUN
+      );
+
+      this.markPlanExecuted(planIndex, currentMET);
+      this.recordBurnMetrics(plan.deltaVMps, validation.requiredPropellantKg);
+
+      this.emitEvent('TRANS_JOVIAN_INJECTION_COMPLETE', currentMET, {
+        trajectoryType: this.heliocentricTrajectory.transferType,
+        deltaVMps: plan.deltaVMps,
+      });
+
+      const res: ManeuverExecutionResult = {
+        success: true,
+        maneuverId: plan.id,
+        maneuverType: plan.type,
+        executedAtMET: currentMET,
+        actualDeltaVMps: plan.deltaVMps,
+        propellantConsumedKg: validation.requiredPropellantKg,
+        resultingOrbit: this.currentOrbit,
+        validationReport: validation,
+      };
+      this.executedManeuvers.push(res);
+      return res;
+    }
+
+    if (plan.type === 'JUPITER_ORBIT_INSERTION') {
+      const propRemaining = this.getPropellantRemainingKg();
+      const joi = executeJupiterOrbitInsertion(this.jupiterCapture, propRemaining, currentMET, {
+        areValvesIsolated: this.isPropulsionIsolated(),
+        isEngineNominal: this.isEngineNominal(),
+      });
+
+      if (!joi.result.success) {
+        this.executedManeuvers.push(joi.result);
+        return joi.result;
+      }
+
+      this.setPropellantRemainingKg(joi.remainingPropellantKg);
+      this.jupiterCapture = joi.updatedCaptureState;
+      this.currentPhase = 'JOVIAN_ORBIT';
+      this.centralBody = 'JUPITER';
+      this.currentOrbit = joi.updatedCaptureState.capturedOrbit;
+
+      this.markPlanExecuted(planIndex, currentMET);
+      this.recordBurnMetrics(plan.deltaVMps, joi.result.propellantConsumedKg);
+
+      this.emitEvent('JUPITER_ARRIVAL', currentMET, { perijoveRadiusM: this.jupiterCapture.perijoveRadiusMetres });
+      this.emitEvent('JUPITER_ORBIT_INSERTION_COMPLETE', currentMET, {
+        deltaVMps: joi.result.actualDeltaVMps,
+        semiMajorAxisM: this.currentOrbit.semiMajorAxisMetres,
+      });
+
+      this.executedManeuvers.push(joi.result);
+      return joi.result;
+    }
+
+    if (plan.type === 'EUROPA_FLYBY_TARGETING') {
+      this.consumeAethonPropellant(validation.requiredPropellantKg);
+      this.currentPhase = 'EUROPA_RECONNAISSANCE';
+      this.markPlanExecuted(planIndex, currentMET);
+      this.recordBurnMetrics(plan.deltaVMps, validation.requiredPropellantKg);
+
+      // Trigger flyby state update
+      this.europaFlyby = {
+        ...this.europaFlyby,
+        inObservationWindow: true,
+        observationWindowStartMET: currentMET,
+        observationWindowEndMET: currentMET + 7200,
+        totalFlybysCompleted: this.europaFlyby.totalFlybysCompleted + 1,
+      };
+
+      this.emitEvent('EUROPA_FLYBY_COMPLETE', currentMET, {
+        closestDistanceM: this.europaFlyby.closestApproachDistanceMetres,
+        relativeSpeedMps: this.europaFlyby.relativeVelocityMps,
+      });
+
+      const res: ManeuverExecutionResult = {
+        success: true,
+        maneuverId: plan.id,
+        maneuverType: plan.type,
+        executedAtMET: currentMET,
+        actualDeltaVMps: plan.deltaVMps,
+        propellantConsumedKg: validation.requiredPropellantKg,
+        resultingOrbit: this.currentOrbit,
+        validationReport: validation,
+      };
+      this.executedManeuvers.push(res);
+      return res;
+    }
+
+    if (plan.type === 'LANDER_DEPLOYMENT') {
+      this.lander = deployLanderAsset(this.lander, { deploymentMET: currentMET });
+      this.markPlanExecuted(planIndex, currentMET);
+
+      // Set lander/rover subsystem active in flight computer
+      const landerSubsys = this.flightComputer?.getSubsystemManager().getSubsystem('LANDER_ROVER');
+      if (landerSubsys) {
+        landerSubsys.setStatus('NOMINAL');
+      }
+
+      this.emitEvent('LANDER_DEPLOYMENT_COMPLETE', currentMET, {
+        targetSite: this.lander.targetLandingSite,
+        wetMassKg: this.lander.totalMassKg,
+      });
+
+      const res: ManeuverExecutionResult = {
+        success: true,
+        maneuverId: plan.id,
+        maneuverType: plan.type,
+        executedAtMET: currentMET,
+        actualDeltaVMps: 0,
+        propellantConsumedKg: 0,
+        validationReport: validation,
+      };
+      this.executedManeuvers.push(res);
+      return res;
+    }
+
+    if (plan.type === 'LANDER_POWERED_DESCENT') {
+      this.emitEvent('LANDER_DESCENT_STARTED', currentMET, { targetSite: this.lander.targetLandingSite });
+      const sim = simulatePoweredDescent(this.lander, currentMET);
+      this.lander = sim.updatedState;
+
+      this.markPlanExecuted(planIndex, currentMET);
+      this.recordBurnMetrics(sim.profile.totalRequiredDeltaVMps, sim.profile.totalPropellantBurnedKg);
+
+      if (sim.profile.isTouchdownSafe) {
+        this.currentPhase = 'SURFACE_OPERATIONS';
+        this.emitEvent('LANDER_TOUCHDOWN', sim.updatedState.touchdownAtMET ?? currentMET, {
+          targetSite: sim.updatedState.targetLandingSite,
+          touchdownVerticalSpeed: sim.updatedState.touchdownVerticalVelocityMps,
+          touchdownHorizontalSpeed: sim.updatedState.touchdownHorizontalVelocityMps,
+        });
+      }
+
+      const res: ManeuverExecutionResult = {
+        success: sim.profile.isTouchdownSafe,
+        maneuverId: plan.id,
+        maneuverType: plan.type,
+        executedAtMET: currentMET,
+        actualDeltaVMps: sim.profile.totalRequiredDeltaVMps,
+        propellantConsumedKg: sim.profile.totalPropellantBurnedKg,
+        validationReport: validation,
+        failureReason: sim.profile.isTouchdownSafe ? undefined : sim.profile.reasons.join('; '),
+      };
+      this.executedManeuvers.push(res);
+      return res;
+    }
+
+    // Default generic maneuver handling (e.g. TCM)
+    this.consumeAethonPropellant(validation.requiredPropellantKg);
+    this.markPlanExecuted(planIndex, currentMET);
+    this.recordBurnMetrics(plan.deltaVMps, validation.requiredPropellantKg);
+
+    const genericRes: ManeuverExecutionResult = {
+      success: true,
+      maneuverId: plan.id,
+      maneuverType: plan.type,
+      executedAtMET: currentMET,
+      actualDeltaVMps: plan.deltaVMps,
+      propellantConsumedKg: validation.requiredPropellantKg,
+      resultingOrbit: this.currentOrbit,
+      validationReport: validation,
+    };
+    this.executedManeuvers.push(genericRes);
+    return genericRes;
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* Science & Reconnaissance Triggers                                          */
+  /* -------------------------------------------------------------------------- */
+
+  public triggerReconnaissanceScan(currentMET: number): {
+    success: boolean;
+    bytesGenerated: number;
+    reason?: string;
+  } {
+    // Only valid when in Europa reconnaissance phase or observation window
+    const inRecon = this.currentPhase === 'EUROPA_RECONNAISSANCE' || this.europaFlyby.inObservationWindow;
+    if (!inRecon) {
+      return {
+        success: false,
+        bytesGenerated: 0,
+        reason: 'AETHON is not currently within an active Europa observation window.',
+      };
+    }
+
+    // Update flyby state
+    this.europaFlyby = {
+      ...this.europaFlyby,
+      reconnaissanceDataAcquired: true,
+      highResolutionScansCompleted: this.europaFlyby.highResolutionScansCompleted + 1,
+    };
+
+    const bytesGenerated = 125_000_000; // 125 MB high-res radar sounding dataset
+
+    // Ingest into SSDR storage if comm manager attached
+    if (this.commManager) {
+      const storage = this.commManager.getStorage();
+      storage.storeData({
+        id: `pkt-recon-${currentMET}`,
+        category: 'science',
+        sizeBytes: bytesGenerated,
+        priority: 1, // High priority
+        createdAtMETSeconds: currentMET,
+      });
+    }
+
+    // Ingest into Science Data Registry if science manager attached
+    if (this.scienceManager) {
+      const registry = this.scienceManager.getDataRegistry();
+      registry.registerLevel0({
+        id: `l0-recon-radar-${currentMET}`,
+        instrument: 'REASON',
+        packetId: `pkt-recon-${currentMET}`,
+        category: 'science',
+        acquisitionMET: currentMET,
+        ingestionMET: currentMET,
+        status: 'VALIDATED',
+        sizeBytes: bytesGenerated,
+        rawPayload: { samples: [1, 2, 3] } as any,
+        checksumValid: true,
+      });
+    }
+
+    this.emitEvent('RECONNAISSANCE_DATA_ACQUIRED', currentMET, {
+      bytesRecorded: bytesGenerated,
+      instrument: 'REASON Ice-Penetrating Radar',
+      target: 'Europa Subsurface Ice Shell',
+    });
+
+    return {
+      success: true,
+      bytesGenerated,
+      reason: 'Europa sounding radar survey dataset acquired and stored in SSDR memory.',
+    };
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* Simulation Time Step Propagation                                           */
+  /* -------------------------------------------------------------------------- */
+
+  public step(_deltaSeconds: number, currentMET: number): void {
+    if (this.currentPhase === 'JOVIAN_ORBIT' || this.currentPhase === 'EUROPA_RECONNAISSANCE') {
+      const relState = evaluateEuropaRelativeMotion(currentMET);
+      this.europaFlyby = {
+        ...this.europaFlyby,
+        currentEuropaDistanceMetres: relState.relativeDistanceMetres,
+        relativeVelocityMps: relState.relativeVelocityMps,
+        inObservationWindow: relState.isWithinObservationWindow,
+      };
+    }
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* Authoritative Save / Restore State Serialization                           */
+  /* -------------------------------------------------------------------------- */
+
+  public exportState(): NavigationSerializedState {
+    return {
+      schemaVersion: 1,
+      currentPhase: this.currentPhase,
+      centralBody: this.centralBody,
+      currentOrbit: this.currentOrbit,
+      heliocentricTrajectory: this.heliocentricTrajectory,
+      jupiterCapture: this.jupiterCapture,
+      europaFlyby: this.europaFlyby,
+      lander: this.lander,
+      plannedManeuvers: this.plannedManeuvers.map((m) => ({ ...m })),
+      executedManeuvers: this.executedManeuvers.map((e) => ({ ...e })),
+      totalDeltaVExpendedMps: this.totalDeltaVExpendedMps,
+      totalPropellantBurnedKg: this.totalPropellantBurnedKg,
+    };
+  }
+
+  public restoreState(state: NavigationSerializedState): void {
+    if (!state) return;
+    this.currentPhase = state.currentPhase ?? 'PRE_LAUNCH';
+    this.centralBody = state.centralBody ?? state.currentOrbit?.centralBody ?? 'EARTH';
+    this.currentOrbit = state.currentOrbit ?? this.currentOrbit;
+    this.heliocentricTrajectory = state.heliocentricTrajectory ?? this.heliocentricTrajectory;
+    this.jupiterCapture = state.jupiterCapture ?? this.jupiterCapture;
+    this.europaFlyby = state.europaFlyby ?? this.europaFlyby;
+    this.lander = state.lander ?? this.lander;
+    this.plannedManeuvers = state.plannedManeuvers ? state.plannedManeuvers.map((m) => ({ ...m })) : this.plannedManeuvers;
+    this.executedManeuvers = state.executedManeuvers ? state.executedManeuvers.map((e) => ({ ...e })) : [];
+    this.totalDeltaVExpendedMps = state.totalDeltaVExpendedMps ?? 0;
+    this.totalPropellantBurnedKg = state.totalPropellantBurnedKg ?? 0;
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* Internal Propulsion & Subsystem Helper Routines                            */
+  /* -------------------------------------------------------------------------- */
+
+  private getPropellantRemainingKg(): number {
+    const propSubsys = this.flightComputer?.getSubsystemManager().getSubsystem('PROPULSION') as
+      | PropulsionSubsystem
+      | undefined;
+    return propSubsys ? propSubsys.getPropellantRemainingKg() : AETHON_PROPELLANT_CAPACITY_KG;
+  }
+
+  private setPropellantRemainingKg(kg: number): void {
+    const propSubsys = this.flightComputer?.getSubsystemManager().getSubsystem('PROPULSION') as
+      | PropulsionSubsystem
+      | undefined;
+    if (propSubsys) {
+      propSubsys.setPropellantRemainingKg(kg);
+    }
+  }
+
+  private consumeAethonPropellant(kg: number): void {
+    const propSubsys = this.flightComputer?.getSubsystemManager().getSubsystem('PROPULSION') as
+      | PropulsionSubsystem
+      | undefined;
+    if (propSubsys) {
+      propSubsys.consumePropellant(kg);
+    }
+  }
+
+  private isPropulsionIsolated(): boolean {
+    const propSubsys = this.flightComputer?.getSubsystemManager().getSubsystem('PROPULSION') as
+      | PropulsionSubsystem
+      | undefined;
+    return propSubsys ? propSubsys.areValvesIsolated() : false;
+  }
+
+  private isEngineNominal(): boolean {
+    const propSubsys = this.flightComputer?.getSubsystemManager().getSubsystem('PROPULSION');
+    if (!propSubsys) return true;
+    const status = propSubsys.getStatus();
+    return status !== 'FAULT' && status !== 'OFF';
+  }
+
+  private markPlanExecuted(index: number, currentMET: number): void {
+    const plan = this.plannedManeuvers[index];
+    this.plannedManeuvers[index] = {
+      ...plan,
+      isExecuted: true,
+      executedAtMET: currentMET,
+    };
+  }
+
+  private recordBurnMetrics(deltaVMps: number, propellantKg: number): void {
+    this.totalDeltaVExpendedMps += deltaVMps;
+    this.totalPropellantBurnedKg += propellantKg;
+  }
+
+  private emitEvent(type: string, metSeconds: number, payload: Record<string, unknown>): void {
+    if (this.eventEngine) {
+      this.eventEngine.emitImmediateEvent({
+        id: `evt-nav-${type.toLowerCase()}-${metSeconds}`,
+        type,
+        scheduledTimeSeconds: metSeconds,
+        priority: 1,
+        payload,
+      });
+    }
+  }
+}

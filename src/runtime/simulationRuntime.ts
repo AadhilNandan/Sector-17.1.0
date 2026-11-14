@@ -15,6 +15,11 @@ import { calculateThermalEquilibrium } from '../simulation/engineering/thermalMo
 import { calculateOneWayLightTime } from '../simulation/communications/signalPropagation';
 import { ASTRONOMICAL_UNIT_METRES } from '../simulation/constants';
 import { CampaignManager } from '../campaign/campaignManager';
+import { NavigationManager } from '../simulation/navigation/navigationManager';
+import type {
+  ManeuverExecutionResult,
+  ManeuverValidationReport,
+} from '../simulation/navigation/types';
 import type { PropulsionSubsystem } from '../simulation/flightSoftware/subsystemManager';
 import type { FlightComputerStepReport } from '../simulation/flightSoftware/types';
 import type {
@@ -56,6 +61,7 @@ export class SimulationRuntime implements RuntimeCommandInterface {
   private decisionManager: MissionDecisionManager;
   private eventEngine: MissionEventEngine;
   private campaignManager!: CampaignManager;
+  private navManager: NavigationManager;
 
   private propellantCapacityKg: number;
   private powerConfig: PowerBudgetInput;
@@ -157,6 +163,13 @@ export class SimulationRuntime implements RuntimeCommandInterface {
       initialStageId: 'CAMPAIGN_INTRO',
     });
     this.campaignManager.attachRuntime(this);
+
+    // Initialize Navigation & Astrodynamics Manager
+    this.navManager = new NavigationManager();
+    this.navManager.attachFlightComputer(this.flightComputer);
+    this.navManager.attachEventEngine(this.eventEngine);
+    this.navManager.attachScienceManager(this.scienceManager);
+    this.navManager.attachCommunicationManager(this.commManager);
 
     // 3. Initial snapshot generation and registration (Fix C-02)
     try {
@@ -320,10 +333,13 @@ export class SimulationRuntime implements RuntimeCommandInterface {
       // 2. Advance decision engine step (objective deadlines, candidate option expirations)
       this.decisionManager.step(durationSeconds, currentMET);
 
-      // 3. Clear any previous non-fatal step errors
+      // 3. Advance navigation and relative trajectory engine
+      this.navManager.step(durationSeconds, currentMET);
+
+      // 4. Clear any previous non-fatal step errors
       this.lastError = undefined;
 
-      // 4. Update snapshot and notify React subscribers
+      // 5. Update snapshot and notify React subscribers
       this.updateSnapshot();
 
       return stepReport;
@@ -554,6 +570,7 @@ export class SimulationRuntime implements RuntimeCommandInterface {
       },
       recentEvents,
       campaign: this.campaignManager?.getSnapshot(),
+      navigation: this.navManager?.getSnapshot(),
       error: this.lastError,
     };
   }
@@ -756,6 +773,7 @@ export class SimulationRuntime implements RuntimeCommandInterface {
         sequenceCounter: scheduler.getSequenceCounter(),
         executionHistory: this.eventEngine.getExecutionHistory(),
       },
+      navigation: this.navManager.exportState(),
     };
   }
 
@@ -815,7 +833,38 @@ export class SimulationRuntime implements RuntimeCommandInterface {
     );
     this.eventEngine.restoreExecutionHistory(snapshot.events.executionHistory);
 
-    // 7. Refresh current snapshot and notify listeners
+    // 7. Restore Navigation State (backward-compatible)
+    if (snapshot.navigation) {
+      this.navManager.restoreState(snapshot.navigation);
+    }
+
+    // 8. Refresh current snapshot and notify listeners
     this.updateSnapshot();
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* Navigation & Astrodynamics Command Delegation                              */
+  /* -------------------------------------------------------------------------- */
+
+  public getNavigationManager(): NavigationManager {
+    return this.navManager;
+  }
+
+  public validateNavigationManeuver(maneuverId: string): ManeuverValidationReport {
+    return this.navManager.validateManeuver(maneuverId);
+  }
+
+  public async executeNavigationManeuver(maneuverId: string): Promise<ManeuverExecutionResult> {
+    const currentMET = this.flightComputer.getCurrentMETSeconds();
+    const result = await this.navManager.executeManeuver(maneuverId, currentMET);
+    this.updateSnapshot();
+    return result;
+  }
+
+  public triggerReconnaissanceScan(): { success: boolean; bytesGenerated: number; reason?: string } {
+    const currentMET = this.flightComputer.getCurrentMETSeconds();
+    const result = this.navManager.triggerReconnaissanceScan(currentMET);
+    this.updateSnapshot();
+    return result;
   }
 }
