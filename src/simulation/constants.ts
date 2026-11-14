@@ -66,3 +66,34 @@ export const SECONDS_PER_HOUR = 3600;
 export const SECONDS_PER_DAY = 86400;
 export const DAYS_PER_JULIAN_YEAR = 365.25;
 export const SECONDS_PER_JULIAN_YEAR = DAYS_PER_JULIAN_YEAR * SECONDS_PER_DAY; // 31,557,600 s
+
+/**
+ * Stefan-Boltzmann constant (CODATA 2018 standard)
+ * Units: W / (m² · K⁴)
+ */
+export const STEFAN_BOLTZMANN_CONSTANT = 5.670374419e-8;
+
+/**
+ * Total Solar Irradiance (TSI) at 1 Astronomical Unit (WMO / SORCE solar constant)
+ * Units: W/m²
+ */
+export const SOLAR_CONSTANT_1AU = 1361.0;
+
+/**
+ * Cosmic Microwave Background (CMB) deep-space background temperature
+ * Units: K
+ */
+export const DEEP_SPACE_TEMPERATURE_KELVIN = 2.7255;
+
+/**
+ * Offset between Celsius and Kelvin temperature scales: T(K) = T(°C) + 273.15
+ */
+export const CELSIUS_KELVIN_OFFSET = 273.15;
+
+/**
+ * Default engineering margin and reserve thresholds
+ */
+export const DEFAULT_MASS_MARGIN_PERCENT = 10.0;
+export const DEFAULT_POWER_RESERVE_PERCENT = 20.0;
+export const DEFAULT_MIN_OPERATING_TEMP_KELVIN = 233.15; // -40°C
+export const DEFAULT_MAX_OPERATING_TEMP_KELVIN = 333.15; // +60°C

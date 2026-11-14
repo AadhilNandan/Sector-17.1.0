@@ -63,3 +63,266 @@ export interface RocketPerformanceResult {
   /** Effective exhaust velocity in metres per second: Isp * g0 */
   effectiveExhaustVelocityMps: number;
 }
+
+/* ========================================================================== */
+/* PHASE 2: SPACECRAFT ENGINEERING VALIDATION TYPES                           */
+/* ========================================================================== */
+
+/* -------------------------------------------------------------------------- */
+/* 1. Mass Budget Types                                                       */
+/* -------------------------------------------------------------------------- */
+
+export type MassCategory =
+  | 'bus'
+  | 'propulsionDry'
+  | 'propellant'
+  | 'instruments'
+  | 'communication'
+  | 'power'
+  | 'thermal'
+  | 'lander'
+  | 'rover'
+  | 'other';
+
+export interface MassItem {
+  id?: string;
+  name?: string;
+  category: MassCategory;
+  massKg: number;
+}
+
+export interface MassBudgetInput {
+  /** Explicit itemized component list */
+  items?: MassItem[];
+  /** Explicit category aggregate dictionary (mutually exclusive with items to prevent double-counting) */
+  categories?: Partial<Record<MassCategory, number>>;
+  /** Configurable launch vehicle payload limit in kg */
+  launchMassLimitKg?: number;
+  /** Warning threshold margin percentage (e.g. 10%) */
+  marginThresholdPercent?: number;
+  /** Optional target delta-v in m/s for rocket equation propulsion verification */
+  targetDeltaVMps?: number;
+  /** Optional engine specific impulse in seconds for rocket equation propulsion verification */
+  ispSeconds?: number;
+}
+
+export type MassBudgetStatus = 'NOMINAL' | 'WARNING' | 'EXCEEDED' | 'UNKNOWN';
+
+export interface MassBudgetResult {
+  categoryBreakdownKg: Record<MassCategory, number>;
+  totalDryMassKg: number;
+  totalPropellantMassKg: number;
+  totalWetMassKg: number;
+  payloadMassKg: number;
+  payloadFractionWet: number;
+  payloadFractionDry: number;
+  propellantFraction: number;
+  launchMassLimitKg?: number;
+  massMarginKg?: number;
+  massMarginPercent?: number;
+  marginThresholdPercent: number;
+  status: MassBudgetStatus;
+  isWithinLaunchCapacity: boolean | null;
+  warnings: string[];
+  errors: string[];
+  achievedDeltaVMps?: number;
+}
+
+/* -------------------------------------------------------------------------- */
+/* 2. Power Budget Types                                                      */
+/* -------------------------------------------------------------------------- */
+
+export type PowerSourceType = 'solar' | 'radioisotope' | 'other';
+
+export interface SolarArrayConfig {
+  type: 'solar';
+  name?: string;
+  /** Rated electrical output at 1 AU in Watts */
+  ratedPower1AuWatts?: number;
+  /** Heliocentric distance in AU */
+  distanceAu?: number;
+  /** Radiation / environmental degradation factor [0, 1] */
+  degradationFactor?: number;
+  /** Pointing or sun-tracking efficiency [0, 1] */
+  pointingEfficiency?: number;
+  /** Operational efficiency factor [0, 1] */
+  operationalEfficiency?: number;
+}
+
+export interface RadioisotopeSourceConfig {
+  type: 'radioisotope';
+  name?: string;
+  /** Explicitly verified electrical output in Watts */
+  ratedPowerWatts?: number;
+  /** Degradation factor over mission duration [0, 1] */
+  degradationFactor?: number;
+}
+
+export interface OtherPowerSourceConfig {
+  type: 'other';
+  name?: string;
+  /** Explicitly verified electrical output in Watts */
+  ratedPowerWatts?: number;
+}
+
+export type PowerSourceInput = SolarArrayConfig | RadioisotopeSourceConfig | OtherPowerSourceConfig;
+
+export type PowerLoadCategory =
+  | 'bus'
+  | 'communication'
+  | 'instruments'
+  | 'thermal'
+  | 'dataHandling'
+  | 'propulsion'
+  | 'lander'
+  | 'rover'
+  | 'other';
+
+export interface PowerLoadItem {
+  id?: string;
+  name?: string;
+  category: PowerLoadCategory;
+  /** Electrical consumption in Watts */
+  powerWatts?: number;
+  /** Flag denoting whether power data is known and verified */
+  isSpecified?: boolean;
+}
+
+export interface PowerBudgetInput {
+  sources: PowerSourceInput[];
+  loads: PowerLoadItem[];
+  /** Default or mission heliocentric distance in AU for solar calculations */
+  distanceAu?: number;
+  /** Configurable reserve threshold percentage (default 20%) */
+  reserveThresholdPercent?: number;
+  /** Whether the propulsion system is electric, requiring verified electrical input power */
+  isElectricPropulsion?: boolean;
+  /** Explicit electrical input power in Watts for electric propulsion */
+  propulsionElectricalInputPowerWatts?: number;
+}
+
+export type PowerBudgetStatus = 'NOMINAL' | 'WARNING' | 'DEFICIT' | 'INCOMPLETE';
+
+export interface PowerBudgetResult {
+  totalGenerationWatts: number;
+  totalConsumptionWatts: number;
+  netPowerWatts: number;
+  powerMarginWatts: number;
+  powerReservePercent: number;
+  powerDeficitWatts: number;
+  reserveThresholdPercent: number;
+  loadBreakdownWatts: Record<PowerLoadCategory, number>;
+  status: PowerBudgetStatus;
+  isGenerationKnown: boolean;
+  isConsumptionKnown: boolean;
+  isPropulsionFeasible: boolean;
+  missingData: string[];
+  warnings: string[];
+  errors: string[];
+}
+
+/* -------------------------------------------------------------------------- */
+/* 3. Thermal Model Types                                                     */
+/* -------------------------------------------------------------------------- */
+
+export interface ThermalSolverOptions {
+  /** Initial temperature guess in Kelvin (default: 300 K) */
+  initialGuessKelvin?: number;
+  /** Convergence tolerance in Kelvin (default: 1e-5 K) */
+  toleranceKelvin?: number;
+  /** Maximum solver iterations (default: 100) */
+  maxIterations?: number;
+}
+
+export interface ThermalModelInput {
+  /** Surface solar absorptivity alpha (0 < alpha <= 1) */
+  solarAbsorptivity: number;
+  /** Projected area exposed to direct solar flux in m² (A_projected > 0) */
+  projectedAreaM2: number;
+  /** Infrared surface emissivity epsilon (0 < epsilon <= 1) */
+  surfaceEmissivity: number;
+  /** Total effective radiating area in m² (A_radiating > 0) */
+  radiatingAreaM2: number;
+  /** Heliocentric distance in AU (r > 0) */
+  distanceAu: number;
+  /** Internal electrical heat dissipation in Watts (Q_internal >= 0) */
+  internalHeatDissipationWatts?: number;
+  /** Deep-space background temperature in Kelvin (default: 2.7255 K) */
+  spaceTemperatureKelvin?: number;
+  /** Minimum allowable component operating temperature in Kelvin */
+  minOperatingTempKelvin?: number;
+  /** Maximum allowable component operating temperature in Kelvin */
+  maxOperatingTempKelvin?: number;
+  /** Solver options */
+  solverOptions?: ThermalSolverOptions;
+}
+
+export type ThermalStatus = 'NOMINAL' | 'WARNING' | 'OVERHEATING' | 'UNDERCOOLING' | 'NON_CONVERGENT';
+
+export interface ThermalModelResult {
+  solarFluxWattsPerM2: number;
+  solarAbsorbedPowerWatts: number;
+  internalHeatWatts: number;
+  totalThermalInWatts: number;
+  radiatedPowerWatts: number;
+  equilibriumTemperatureKelvin: number;
+  equilibriumTemperatureCelsius: number;
+  iterations: number;
+  converged: boolean;
+  status: ThermalStatus;
+  isWithinOperatingLimits: boolean;
+  minOperatingTempKelvin: number;
+  maxOperatingTempKelvin: number;
+  warnings: string[];
+  errors: string[];
+}
+
+/* -------------------------------------------------------------------------- */
+/* 4. Spacecraft Validator Types                                              */
+/* -------------------------------------------------------------------------- */
+
+export type EngineeringValidationStatus = 'PASS' | 'WARNING' | 'FAIL' | 'INCOMPLETE';
+
+export interface SubsystemValidationResult {
+  status: EngineeringValidationStatus;
+  passed: boolean;
+  failures: string[];
+  warnings: string[];
+  missingData: string[];
+}
+
+export interface SpacecraftValidationInput {
+  massBudget: MassBudgetResult | MassBudgetInput;
+  powerBudget: PowerBudgetResult | PowerBudgetInput;
+  thermalModel?: ThermalModelResult | ThermalModelInput;
+  componentCompleteness?: {
+    missingComponentSpecs?: string[];
+    unverifiedComponents?: string[];
+  };
+}
+
+export interface SpacecraftValidationReport {
+  overallStatus: EngineeringValidationStatus;
+  subsystems: {
+    mass: SubsystemValidationResult;
+    power: SubsystemValidationResult;
+    thermal: SubsystemValidationResult;
+    completeness: SubsystemValidationResult;
+  };
+  failures: string[];
+  warnings: string[];
+  missingData: string[];
+  metrics: {
+    totalDryMassKg: number;
+    totalWetMassKg: number;
+    launchMassLimitKg?: number;
+    massMarginKg?: number;
+    massMarginPercent?: number;
+    totalPowerGenerationWatts: number;
+    totalPowerConsumptionWatts: number;
+    netPowerWatts: number;
+    powerReservePercent: number;
+    equilibriumTemperatureKelvin?: number;
+    equilibriumTemperatureCelsius?: number;
+  };
+}

@@ -144,3 +144,237 @@ Where $C_3$ is expressed in $\text{m}^2/\text{s}^2$ (SI) or $\text{km}^2/\text{s
   - Total initial wet mass ($m_0$): **$7,955.035\text{ kg}$**
   - Propellant mass fraction ($\zeta$): **$70.58\%$** ($0.70585$)
   - Check: Achievable $\Delta V = 325 \cdot 9.80665 \cdot \ln(7955.035 / 2340) = 3,900.00\text{ m/s}$ (Exact match).
+
+---
+
+## Phase 2: Spacecraft Engineering Validation Core
+
+The `src/simulation/engineering/` package provides rigorous aerospace engineering evaluation modules for spacecraft mass budgeting, electrical power balance, single-node thermal equilibrium, and multi-subsystem mission feasibility validation.
+
+All modules are written in pure TypeScript, operate strictly in standard SI units (kg, Watts, Kelvin, metres, seconds), and have zero React, DOM, or browser dependencies.
+
+---
+
+## 5. Phase 2 Mathematical Formulations
+
+### A. Spacecraft Mass Budget & Accounting
+Spacecraft mass is divided into mutually exclusive, strictly non-overlapping categories to eliminate double-counting:
+
+$$m_{\text{dry}} = m_{\text{bus}} + m_{\text{propDry}} + m_{\text{inst}} + m_{\text{comm}} + m_{\text{power}} + m_{\text{thermal}} + m_{\text{lander}} + m_{\text{rover}} + m_{\text{other}}$$
+
+$$m_{\text{wet}} = m_{\text{dry}} + m_{\text{propellant}}$$
+
+#### Science Payload & Fractions:
+In planetary and deep-space science mission design, payload mass comprises scientific instruments, landers, and rovers:
+$$m_{\text{payload}} = m_{\text{inst}} + m_{\text{lander}} + m_{\text{rover}}$$
+
+$$\text{Payload Fraction (Wet)} = \frac{m_{\text{payload}}}{m_{\text{wet}}}, \quad \text{Payload Fraction (Dry)} = \frac{m_{\text{payload}}}{m_{\text{dry}}}$$
+
+$$\text{Propellant Fraction} = \zeta = \frac{m_{\text{propellant}}}{m_{\text{wet}}}$$
+
+#### Launch Vehicle Mass Margin:
+Against a configured launch vehicle payload capacity limit $m_{\text{launch\_limit}}$:
+$$\Delta m_{\text{margin}} = m_{\text{launch\_limit}} - m_{\text{wet}}$$
+
+$$\text{Mass Margin \%} = \frac{\Delta m_{\text{margin}}}{m_{\text{launch\_limit}}} \times 100\%$$
+
+- **Status Assessment:**
+  - If $m_{\text{launch\_limit}}$ is undefined: Status is `'UNKNOWN'` (incomplete launch capacity assessment).
+  - If $m_{\text{wet}} > m_{\text{launch\_limit}}$: Status is `'EXCEEDED'` (Hard physical limit violation).
+  - If $\text{Mass Margin \%} < \text{Threshold}$ (default 10%): Status is `'WARNING'`.
+  - Else: Status is `'NOMINAL'`.
+
+---
+
+### B. Electrical Power Budget Engine
+
+#### 1. Solar Array Generation (Inverse-Square Law)
+Solar electrical power output scales with the inverse-square of heliocentric distance $r$ from the Sun:
+
+$$P_{\text{solar}}(r) = P_0(1\text{ AU}) \cdot \left(\frac{1\text{ AU}}{r}\right)^2 \cdot \eta_{\text{degradation}} \cdot \eta_{\text{pointing}} \cdot \eta_{\text{operational}}$$
+
+Where:
+- $P_0(1\text{ AU})$: Rated electrical power output at 1 Astronomical Unit $[\text{W}]$
+- $r$: Heliocentric distance $[\text{AU}]$ ($r > 0$)
+- $\eta_{\text{degradation}} \in [0, 1]$: Radiation exposure and micrometeorite cell degradation factor
+- $\eta_{\text{pointing}} \in [0, 1]$: Array orientation and sun-tracking cosine efficiency
+- $\eta_{\text{operational}} \in [0, 1]$: Thermal derating and operational efficiency
+
+> **Important Distinction:** Solar irradiance ($S_0 \approx 1361 \text{ W/m}^2$) must never be confused with electrical power output ($P$ in Watts), which accounts for total surface area and photovoltaic conversion efficiency.
+
+#### 2. Radioisotope Power Source Generation (RTG / MMRTG)
+Radioisotope thermoelectric generators provide continuous power independent of solar distance:
+
+$$P_{\text{RTG}} = P_{\text{rated}} \cdot \eta_{\text{degradation}}$$
+
+Where $P_{\text{rated}}$ is the explicitly specified electrical output in Watts, and $\eta_{\text{degradation}}$ accounts for isotopic radioactive decay (e.g., Pu-238 half-life of 87.7 years) and thermocouple degradation.
+
+> **Engineering Rule:** If an RTG lacks an explicitly verified power output rating, generation is marked as **unknown / incomplete**. Theoretical estimates are never silently invented.
+
+#### 3. Power Consumption & Net Power Balance
+Total electrical consumption sums all active subsystem loads:
+$$P_{\text{consumption}} = \sum P_{\text{load}, i} = P_{\text{bus}} + P_{\text{comm}} + P_{\text{inst}} + P_{\text{thermal}} + P_{\text{data}} + P_{\text{prop}} + P_{\text{lander}} + P_{\text{rover}} + P_{\text{other}}$$
+
+$$P_{\text{net}} = P_{\text{generation}} - P_{\text{consumption}}$$
+
+$$\text{Power Margin} = P_{\text{net}} \quad [\text{W}]$$
+
+$$\text{Power Reserve \%} = \frac{P_{\text{net}}}{P_{\text{consumption}}} \times 100\% \quad (P_{\text{consumption}} > 0)$$
+
+$$\text{Power Deficit} = \max(0, P_{\text{consumption}} - P_{\text{generation}}) \quad [\text{W}]$$
+
+#### 4. Electric Propulsion Feasibility Constraint
+An electric thruster (e.g. gridded ion or Hall thruster) cannot be evaluated from specific impulse ($I_{sp}$) alone. Its electrical input power (Watts) must be explicitly supplied. If missing, electric propulsion feasibility is marked as incomplete.
+
+---
+
+### C. Single-Node Thermal Equilibrium Model
+
+The thermal engine implements a single-node isothermal lumped thermal model in radiative equilibrium with deep space.
+
+#### 1. Solar Thermal Absorption:
+$$S(r) = S_0 \cdot \left(\frac{1}{r}\right)^2$$
+$$P_{\text{solar\_abs}} = \alpha \cdot A_{\text{projected}} \cdot S(r)$$
+
+Where:
+- $S_0 = 1361.0 \text{ W/m}^2$: Solar irradiance constant at 1 AU
+- $\alpha \in (0, 1]$: Surface solar absorptivity
+- $A_{\text{projected}} > 0$: Cross-sectional area exposed to direct solar flux $[\text{m}^2]$
+
+#### 2. Thermal Energy Input:
+$$P_{\text{in}} = P_{\text{solar\_abs}} + Q_{\text{internal}}$$
+
+Where $Q_{\text{internal}}$ is internal electrical waste heat dissipation $[\text{W}]$, assuming electrical power consumed by avionics is dissipated thermally inside the spacecraft node.
+
+#### 3. Stefan-Boltzmann Thermal Radiation:
+$$P_{\text{radiated}}(T) = \epsilon \cdot \sigma \cdot A_{\text{radiating}} \cdot (T^4 - T_{\text{space}}^4)$$
+
+Where:
+- $\epsilon \in (0, 1]$: Surface infrared emissivity
+- $\sigma = 5.670374419 \times 10^{-8} \text{ W}/(\text{m}^2\cdot\text{K}^4)$: Stefan-Boltzmann constant (CODATA 2018)
+- $A_{\text{radiating}} > 0$: Total effective radiating surface area $[\text{m}^2]$
+- $T$: Spacecraft equilibrium surface temperature $[\text{K}]$
+- $T_{\text{space}} = 2.7255 \text{ K}$: Deep space cosmic background temperature
+
+#### 4. Equilibrium Temperature Solver:
+Energy conservation at radiative equilibrium requires $f(T) = 0$:
+
+$$f(T) = \epsilon \cdot \sigma \cdot A_{\text{radiating}} \cdot (T^4 - T_{\text{space}}^4) - P_{\text{in}} = 0$$
+
+Solved iteratively using Newton-Raphson:
+$$f'(T) = 4 \cdot \epsilon \cdot \sigma \cdot A_{\text{radiating}} \cdot T^3$$
+
+$$T_{k+1} = T_k - \frac{f(T_k)}{f'(T_k)}$$
+
+The solver iterates from an initial guess ($T_0 = 300\text{ K}$) until $|T_{k+1} - T_k| < 10^{-5}\text{ K}$ or reaches 100 iterations, with analytical verification via the closed-form solution:
+
+$$T_{\text{analytical}} = \left( T_{\text{space}}^4 + \frac{P_{\text{in}}}{\epsilon \cdot \sigma \cdot A_{\text{radiating}}} \right)^{1/4}$$
+
+Conversion to Celsius:
+$$T_{^\circ\text{C}} = T_{\text{K}} - 273.15$$
+
+---
+
+### D. Spacecraft Engineering Validation Hierarchy
+
+The validation engine synthesizes mass, power, thermal, and completeness into a multi-tiered aerospace gate:
+
+| Status | Definition | Criteria |
+| :--- | :--- | :--- |
+| **`PASS`** | Flight-Ready Design | All physical constraints met, positive margins, complete specification data. |
+| **`WARNING`** | Operational Concern | Technically feasible, but mass margin or power reserve is below configured thresholds. |
+| **`FAIL`** | Engineering Violation | Launch mass limit exceeded, power deficit ($P_{\text{net}} < 0$), or thermal limits breached. |
+| **`INCOMPLETE`** | Insufficient Data | Required engineering data missing (e.g. unrated source, missing instrument power, undefined thruster input power). **Never promoted to PASS.** |
+
+---
+
+## 6. Phase 2 API Reference
+
+### `engineering/massBudget.ts`
+- `validateMassValue(massKg: number, label: string): number`
+- `createEmptyMassBreakdown(): Record<MassCategory, number>`
+- `calculateMassBudget(input: MassBudgetInput): MassBudgetResult`
+
+### `engineering/powerBudget.ts`
+- `validateEfficiencyFactor(factor: number, label: string): number`
+- `calculateSolarArrayGeneration(config: SolarArrayConfig): number`
+- `calculateRadioisotopeGeneration(config: RadioisotopeSourceConfig): number`
+- `createEmptyLoadBreakdown(): Record<PowerLoadCategory, number>`
+- `calculatePowerBudget(input: PowerBudgetInput): PowerBudgetResult`
+
+### `engineering/thermalModel.ts`
+- `calculateSolarFlux(distanceAu: number): number`
+- `calculateRadiatedPower(surfaceEmissivity: number, radiatingAreaM2: number, temperatureKelvin: number, spaceTemperatureKelvin?: number): number`
+- `calculateThermalEquilibrium(input: ThermalModelInput): ThermalModelResult`
+
+### `engineering/spacecraftValidator.ts`
+- `validateSpacecraft(input: SpacecraftValidationInput): SpacecraftValidationReport`
+
+---
+
+## 7. Assumptions & Engineering Limitations
+
+### Mass Budget Limitations:
+1. **Lumped Mass Accounting:** Mass is calculated by major structural and subsystem categories. Center-of-mass travel, moments of inertia, and payload adapter fittings (PAF) are omitted in this phase.
+2. **Launch Vehicle Limits:** Launch limits represent generic payload capacity to translunar/interplanetary injection; specific launch vehicle energy curves ($C_3$ vs. payload mass) are modeled separately.
+
+### Power Budget Limitations:
+1. **Steady-State Power:** Power calculations model continuous steady-state cruising conditions. Transient peak power demands (e.g., transmitter RF bursts, engine gimbal actuators, battery charging cycles) are not modeled.
+2. **Simplified Solar Degradation:** Photovoltaic cell degradation is modeled via an aggregate efficiency factor rather than a detailed Jovian radiation fluence model.
+
+### Thermal Model Limitations:
+1. **Single Lumped Node:** Assumes uniform surface temperature across the entire spacecraft body. Real spacecraft engineering employs complex multi-node finite difference networks (e.g., Thermal Desktop, SINDA) with conduction across bus bays and multi-layer insulation (MLI).
+2. **Thermal Dissipation:** Assumes 100% of consumed electrical power is dissipated as internal waste heat inside the central node.
+
+---
+
+## 8. Illustrative Worked Example (Demonstration Values)
+
+> **NOTE:** The parameters below are **illustrative demonstration values** designed to demonstrate the simulation calculations and do not represent proprietary or official NASA flight specifications.
+
+### Spacecraft Configuration:
+- **Mass Breakdown:**
+  - Structure Bus: $1,200\text{ kg}$
+  - Propulsion Dry: $400\text{ kg}$
+  - Propellant: $1,500\text{ kg}$
+  - Science Instruments: $300\text{ kg}$
+  - Communication Dish: $200\text{ kg}$
+  - Power System: $300\text{ kg}$
+  - Thermal Control: $200\text{ kg}$
+  - Launch Vehicle Capacity Limit: $6,000\text{ kg}$
+- **Electrical Power System:**
+  - Radioisotope Generator Output: $3,000\text{ W}$ ($3.0\text{ kW}$)
+  - Bus Consumption: $300\text{ W}$
+  - Communication Consumption: $500\text{ W}$
+  - Instrument Suite Consumption: $800\text{ W}$
+  - Thermal Heaters: $200\text{ W}$
+- **Thermal Properties:**
+  - Solar Absorptivity ($\alpha$): $0.30$
+  - Projected Area: $2.0\text{ m}^2$
+  - Surface Emissivity ($\epsilon$): $0.80$
+  - Radiating Area: $8.0\text{ m}^2$
+  - Distance: $1.0\text{ AU}$
+  - Internal Heat Dissipation: $500\text{ W}$
+  - Operational Limits: $-40^\circ\text{C}$ ($233.15\text{ K}$) to $+60^\circ\text{C}$ ($333.15\text{ K}$)
+
+### Calculated Validation Results:
+- **Mass Results:**
+  - Total Dry Mass: $1200 + 400 + 300 + 200 + 300 + 200 = \mathbf{2,600\text{ kg}}$
+  - Total Wet Mass: $2600 + 1500 = \mathbf{4,100\text{ kg}}$
+  - Payload Mass: $\mathbf{300\text{ kg}}$
+  - Available Launch Margin: $6000 - 4100 = \mathbf{1,900\text{ kg}}$ ($\mathbf{31.67\%}$)
+  - Mass Status: **`NOMINAL`**
+- **Power Results:**
+  - Total Generation: $\mathbf{3,000\text{ W}}$
+  - Total Consumption: $300 + 500 + 800 + 200 = \mathbf{1,800\text{ W}}$
+  - Net Available Power: $3000 - 1800 = \mathbf{1,200\text{ W}}$
+  - Power Reserve Percentage: $\frac{1200}{1800} \times 100\% = \mathbf{66.67\%}$ ($> 20\%$ threshold)
+  - Power Status: **`NOMINAL`**
+- **Thermal Results:**
+  - Solar Absorbed: $0.30 \times 2.0 \times 1361 = 816.6\text{ W}$
+  - Total Heat In: $816.6 + 500 = 1316.6\text{ W}$
+  - Radiating Coeff: $0.80 \times 5.67037\times 10^{-8} \times 8.0 = 3.62904\times 10^{-7}\text{ W/K}^4$
+  - Equilibrium Temperature: $T = (1316.6 / 3.62904\times 10^{-7})^{0.25} = \mathbf{245.48\text{ K}}$ ($\mathbf{-27.67^\circ\text{C}}$)
+  - Operating Limit Check: $-40^\circ\text{C} \le -27.67^\circ\text{C} \le +60^\circ\text{C}$
+  - Thermal Status: **`NOMINAL`**
+- **Integrated Spacecraft Validation Verdict:** **`PASS`**
