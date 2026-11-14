@@ -263,8 +263,16 @@ export class MissionObjectiveEvaluator {
     const progressChanged = Math.abs(obj.progressPercent - previousProgress) > 0.001;
 
     if ((stateChanged || progressChanged) && this.eventEngine) {
+      const baseId = `evt-obj-update-${obj.id}-${obj.state}-${currentMET}-${Math.round(obj.progressPercent * 10)}`;
+      let eventId = baseId;
+      let counter = 1;
+      const scheduler = this.eventEngine.getScheduler();
+      while (scheduler.getEvent(eventId)) {
+        eventId = `${baseId}-${counter++}`;
+      }
+
       this.eventEngine.scheduleEvent({
-        id: `evt-obj-update-${obj.id}-${currentMET}-${Math.round(obj.progressPercent * 10)}`,
+        id: eventId,
         type: DECISION_EVENT_TYPES.MISSION_OBJECTIVE_UPDATED,
         scheduledTimeSeconds: currentMET,
         payload: {
