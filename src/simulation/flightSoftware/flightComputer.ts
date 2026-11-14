@@ -21,6 +21,7 @@ import { FaultManager } from './faultManager';
 import { CommandExecutor } from './commandExecutor';
 import { StorageRetentionManager } from './storageRetention';
 import { transformSpacecraftPosition } from './coordinateTransform';
+import type { ScienceProcessingManager } from '../science/scienceProcessingManager';
 import type { SpacecraftPointingTarget } from '../communications/types';
 import type {
   FlightComputerConfig,
@@ -38,6 +39,7 @@ export class FlightComputer {
   private retentionManager: StorageRetentionManager;
   private commManager?: CommunicationManager;
   private eventEngine?: MissionEventEngine;
+  private scienceManager?: ScienceProcessingManager;
 
   private currentPosition: SpacecraftPositionState;
 
@@ -132,6 +134,10 @@ export class FlightComputer {
     return this.commManager;
   }
 
+  public getScienceManager(): ScienceProcessingManager | undefined {
+    return this.scienceManager;
+  }
+
   public getEventEngine(): MissionEventEngine | undefined {
     return this.eventEngine;
   }
@@ -159,6 +165,10 @@ export class FlightComputer {
       this.commManager.attachEventEngine(engine);
     }
 
+    if (this.scienceManager) {
+      this.scienceManager.attachEventEngine(engine);
+    }
+
     this.commandExecutor.attachDependencies({
       eventEngine: engine,
     });
@@ -171,6 +181,11 @@ export class FlightComputer {
       commManager.attachEventEngine(this.eventEngine);
     }
 
+    if (this.scienceManager) {
+      this.scienceManager.attachStorage(commManager.getStorage());
+      this.scienceManager.attachTelemetryQueue(commManager.getTelemetryQueue());
+    }
+
     this.commandExecutor.attachDependencies({
       commandQueue: commManager.getCommandQueue(),
       telemetryQueue: commManager.getTelemetryQueue(),
@@ -180,6 +195,22 @@ export class FlightComputer {
       executionController: this.executionController,
       eventEngine: this.eventEngine,
     });
+  }
+
+  public attachScienceManager(scienceManager: ScienceProcessingManager): void {
+    this.scienceManager = scienceManager;
+    this.subsystemManager.registerSubsystem(scienceManager.getSubsystem());
+
+    if (this.eventEngine) {
+      scienceManager.attachEventEngine(this.eventEngine);
+    }
+
+    if (this.commManager) {
+      scienceManager.attachStorage(this.commManager.getStorage());
+      scienceManager.attachTelemetryQueue(this.commManager.getTelemetryQueue());
+    }
+
+    scienceManager.attachRetentionManager(this.retentionManager);
   }
 
   /* -------------------------------------------------------------------------- */

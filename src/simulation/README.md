@@ -891,3 +891,87 @@ STORED -> QUEUED -> TRANSMITTING -> TRANSMITTED -> RECEIVED_EARTH -> EARTH_ACK_G
 6. **AETHON Receipt:** At $t_{\text{return}} = t_{\text{Earth}} + \tau_{\text{uplink}} + \text{OWLT}$, the ground ACK arrives at AETHON; `ACK_RECEIVED_AETHON` is recorded.
 7. **Retention Evaluation:** Retention policy evaluates grace period and critical-data protection.
 8. **Explicit Purge:** `purgeEligiblePackets(storage, met)` explicitly erases eligible packets from `OnboardStorage` and frees memory bytes.
+
+---
+
+## 7. Phase 5.2 — Science Data Processing Pipeline
+
+### A. Three-Level Processing Architecture
+
+The Science Data Processing layer transforms raw instrument observations into calibrated data and derived scientific products:
+
+- **Level 0 (Raw Ingestion):**
+  - Ingests raw telemetry packets from `OnboardStorage` or sensor acquisition streams.
+  - Validates packet headers, finite positive sampling intervals, sample counts, and sample checksums.
+  - Preserves raw input data without mutation (deep freeze / defensive cloning).
+  - Explicit error handling: Corrupted or malformed packets enter `REJECTED` state with detailed failure reasons; duplicate packet IDs are strictly rejected.
+- **Level 1 (Calibration & Quality Assessment):**
+  - Instrument-specific, versioned calibration profiles (e.g. `reason-cal-v1.0`, `maspex-cal-v1.0`).
+  - Baseline noise floor subtraction and configurable receiver gain scaling.
+  - Noise reduction and SNR calculation in decibels (dB).
+  - Quality assessment assigning standardized flags: `NOMINAL`, `SATURATED`, `LOW_SNR`, `BASELINE_DRIFT`, `CALIBRATION_SUSPECT`, `UNRESOLVED_PEAKS`.
+  - Invariant: A missing or invalid calibration profile strictly throws `MissingCalibrationProfileError` (never produces a false successful calibration).
+- **Level 2 (Derived Science Products):**
+  - Generates scientifically interpretable products while retaining end-to-end provenance back to Level 1 products and Level 0 raw packets.
+  - Strictly preserves uncertainty metrics and embeds mandatory scientific limitations disclaimers.
+
+### B. Instrument Models & Scientific Formulation
+
+#### 1. REASON (Radar for Europa Assessment and Sounding: Ocean to Near-surface)
+- **Category:** Dual-frequency ice-penetrating radar.
+- **Processing:**
+  - Waveform peak detection identifies primary surface reflection and subsequent subsurface reflector horizons.
+  - Two-way travel time: $\Delta\tau = t_{\text{reflector}} - t_{\text{surface}}$.
+  - Subsurface depth estimation:
+    $$\text{depth} = \frac{c \cdot \Delta\tau}{2 \sqrt{\varepsilon_r}}$$
+    Where $c = 299,792,458 \text{ m/s}$ and $\varepsilon_r$ is the relative dielectric permittivity of the medium.
+  - Permittivity models: Supports configurable models (`COLD_PURE_ICE` $\varepsilon_r \approx 3.15$, `WARM_CONVECTING_ICE` $\varepsilon_r \approx 3.35$, `POROUS_ICE_FIRN` $\varepsilon_r \approx 2.20$, `SALINE_ICE` $\varepsilon_r \approx 4.50$). Higher permittivity yields shallower derived depths for identical travel times.
+  - Depth uncertainty propagation (H-01):
+    - Timing uncertainty from ADC half-bin discretization: $\sigma_\tau = \frac{\Delta t_{\text{sample}}}{2}$, yielding $\text{termTime} = \frac{c \cdot \Delta t_{\text{sample}}}{4\sqrt{\varepsilon_r}}$.
+    - Permittivity uncertainty sensitivity: $\text{termEps} = d \cdot \frac{\sigma_{\varepsilon_r}}{2\varepsilon_r}$.
+    - Standard 1-$\sigma$ Root-Sum-Square (RSS) uncertainty:
+      $$\sigma_d = \sqrt{\left(\frac{c \cdot \Delta t_{\text{sample}}}{4\sqrt{\varepsilon_r}}\right)^2 + \left(d \cdot \frac{\sigma_{\varepsilon_r}}{2\varepsilon_r}\right)^2}$$
+    - Conservative linear worst-case bound:
+      $$\delta d_{\text{worst}} = \frac{c \cdot \Delta t_{\text{sample}}}{4\sqrt{\varepsilon_r}} + d \cdot \frac{\sigma_{\varepsilon_r}}{2\varepsilon_r}$$
+  - Defensive boundary validation (H-05): Rejects non-positive sampling interval ($\Delta t \le 0$), non-positive relative permittivity ($\varepsilon_r \le 0$), negative permittivity uncertainty ($\sigma_{\varepsilon_r} < 0$), and non-finite echo waveform values with `InvalidRadarProcessingInputError`.
+  - Disclaimer: Clearly labeled as a simplified radar model output; does not claim authoritative determination of Europa's actual ice thickness or ocean depth.
+
+#### 2. MASPEX (MAss SPectrometer for Planetary EXploration)
+- **Category:** High-resolution time-of-flight mass spectrometer.
+- **Processing:**
+  - Calibrated spectrum noise reduction and peak detection (measuring centroid $m/z$, intensity, FWHM, and mass resolution $m/\Delta m$).
+  - Reference library matching against planetary volatile, organic, and scenario species with explicit tolerance modes (H-02 / C-03):
+    - `COMBINED` (default): Candidate species must satisfy both absolute tolerance ($\Delta m \le \text{toleranceU}$, default 0.02 u) AND relative tolerance ($|m_{\text{obs}} - m_{\text{ref}}| / m_{\text{ref}} \times 10^6 \le \text{maxTolerancePpm}$, default 50.0 ppm). When options are omitted or empty, `COMBINED` is enforced by default. Reference-specific absolute tolerance overrides modify the absolute mass window but do not bypass the relative ppm threshold.
+    - `ABSOLUTE_ONLY`: Evaluated purely against absolute atomic mass tolerance (explicitly configured via `tolerancePolicy: 'ABSOLUTE_ONLY'`).
+    - `PPM_ONLY`: Evaluated purely against relative parts-per-million tolerance (explicitly configured via `tolerancePolicy: 'PPM_ONLY'`).
+    - Match confidence scoring strictly reflects the active tolerance mode and boundary distance.
+  - Defensive input validation: Rejects non-positive or non-finite mass tolerances and negative peak thresholds with `InvalidSpectrometerProcessingInputError`.
+  - Provenance classification: Reference entries explicitly tag whether species are `VERIFIED` (e.g. $\text{H}_2\text{O}$ at 18.010565 u, $\text{CO}_2$ at 43.98983 u, $\text{CH}_4$ at 16.03130 u), `SIMPLIFIED` educational values (e.g. $\text{HCN}$, $\text{HCHO}$), or `FICTIONAL` mission scenario entries.
+  - Relative abundance calculation: Total Ion Current (TIC) sum, base peak normalization (100%), and TIC fraction.
+  - Disclaimer: Chemical assignments are candidate matches within instrument mass resolution tolerance and never presented as definitive molecular confirmation.
+
+### C. Explainable Anomaly Detection Framework
+
+Evaluates derived Level 2 products using quantitative, deterministic threshold rules:
+- **Shallow Conductive Dielectric Anomaly:** Subsurface reflection coefficient $|R|^2 \ge 0.30$ at depth $< 5,000\text{ m}$ (candidate perched brine lens).
+- **Basal Dielectric Transition:** Deep reflection $|R|^2 \ge 0.20$ at depth $\ge 15,000\text{ m}$ (candidate ice-ocean convective boundary).
+- **Elevated Organics:** Volatile organic TIC fraction $\ge 20\%$.
+- **Fictional Scenario Anomalies:** Matches to fictional markers (e.g. candidate organometallic or relic polymer) with confidence score $\ge 0.60$, flagged with `isFictionalScenarioAnomaly: true` and explicit narrative disclaimers.
+- **Multi-Instrument Correlation (H-03 / C-01 / C-02 / N-01 / N-02):** Synchronous co-located subsurface radar discontinuity and exospheric organic plume detection generates critical correlated active cryovolcanic venting anomalies under strict gating criteria:
+  - *Mandatory Observation Timing (C-01):* Both products must possess valid, non-negative, finite `acquisitionMET` timestamps. Silent fallback to `processingMET` is strictly prohibited. Observations must fall within $|t_{\text{REASON}} - t_{\text{MASPEX}}| \le \Delta MET_{\max}$ (default 600 s / 10 minutes).
+  - *Quality Gating:* Strictly rejects correlation if either product carries degraded quality flags (`LOW_SNR`, `SATURATED`, `CALIBRATION_SUSPECT`).
+  - *Provenance Verification:* Both products must trace back to valid, registered Level 0 packets.
+  - *Mandatory Spatial Co-Location & Haversine Distance (C-02 / N-01):* Great-circle angular separation $\le \theta_{\max}$ (default 5.0°) is mandatory, computed using the numerically stable Haversine formula:
+    $$a = \sin^2\left(\frac{\Delta\phi}{2}\right) + \cos\phi_1 \cos\phi_2 \sin^2\left(\frac{\Delta\lambda}{2}\right), \quad \theta = 2 \operatorname{atan2}(\sqrt{\text{clamp}(a, 0, 1)}, \sqrt{1 - \text{clamp}(a, 0, 1)})$$
+    Both observations must provide valid spherical coordinates ($\text{latitude} \in [-90^\circ, +90^\circ]$, $\text{longitude} \in [-180^\circ, +180^\circ]$). Missing or non-finite (`NaN`/`Infinity`) coordinates strictly reject joint correlation. The default $5.0^\circ$ separation limit is an explicit mission simulation/gameplay parameter for Expedition-V, not a formal NASA/JPL science standard.
+  - *Threshold Configuration Validation (N-02):* Explicit correlation options (`maxCorrelationDeltaMET` $\ge 0$ and `maxSpatialSeparationDeg` $\in [0, 180]$) are defensively validated with `RangeError`. Zero values retain literal zero meaning (exact synchronization or exact coordinate co-location).
+
+### D. Data Integrity & Checksum Verification (H-04)
+
+- **Fletcher-16 Checksum:** Level 0 raw packets verify data integrity using a standard Fletcher-16 arithmetic checksum algorithm (mod 255), providing lightweight, deterministic data integrity validation across the telemetry ingestion boundary (distinguished from cyclic redundancy checks).
+
+### E. Subsystem, Storage & Communications Integration
+
+- **SAFE_MODE Inhibition:** Entering `SAFE_MODE` automatically commands `SciencePayloadSubsystem` to `SAFE`, powers down active emitters, and strictly blocks science observation execution.
+- **Storage Protection:** Observations allocate bytes in `OnboardStorage`. If capacity is exceeded, `CapacityExceededError` is thrown, preventing silent packet loss.
+- **Downlink & Purge Invariants:** Science products queued in `TelemetryQueue` downlink during visible DSN passes over OWLT, ground receipt triggers return ACK uplink, and `StorageRetentionManager` preserves data until explicit purge.

@@ -17,3 +17,4 @@ export * from './operations/eventScheduler';
 export * from './operations/missionEventEngine';
 export * from './communications';
 export * from './flightSoftware';
+export * from './science';
