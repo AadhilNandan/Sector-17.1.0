@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { EventScheduler, compareEvents } from '../src/simulation/operations/eventScheduler';
+import { EventScheduler, compareEvents, deepCloneAndFreeze } from '../src/simulation/operations/eventScheduler';
 import type { MissionEvent } from '../src/simulation/types';
 
 describe('Event Scheduler Engine', () => {
@@ -204,6 +204,222 @@ describe('Event Scheduler Engine', () => {
       expect(() =>
         scheduler.schedule({ id: '1', type: 'A', scheduledTimeSeconds: 100 }, NaN)
       ).toThrow(TypeError);
+    });
+  });
+
+  describe('Deep Payload Immutability & Type Protection', () => {
+    it('deeply freezes nested objects and arrays within payload', () => {
+      const scheduler = new EventScheduler();
+      const rawPayload = {
+        subsystem: 'telemetry',
+        nested: {
+          sensor: 'temp-1',
+          limits: [100, 200, 300],
+          config: { active: true },
+        },
+      };
+
+      const event = scheduler.schedule({
+        id: 'evt-freeze',
+        type: 'TELEMETRY',
+        scheduledTimeSeconds: 100,
+        payload: rawPayload,
+      });
+
+      // Modifying outer payload throws in strict mode
+      expect(() => {
+        (event.payload as Record<string, unknown>).subsystem = 'corrupted';
+      }).toThrow();
+
+      // Modifying nested object throws
+      expect(() => {
+        (event.payload as any).nested.sensor = 'corrupted';
+      }).toThrow();
+
+      // Modifying nested array throws
+      expect(() => {
+        (event.payload as any).nested.limits.push(999);
+      }).toThrow();
+
+      // Modifying deeply nested object throws
+      expect(() => {
+        (event.payload as any).nested.config.active = false;
+      }).toThrow();
+
+      // Original caller object remains unfrozen and mutable
+      rawPayload.nested.sensor = 'unaffected-original';
+      expect(rawPayload.nested.sensor).toBe('unaffected-original');
+      expect((event.payload as any).nested.sensor).toBe('temp-1');
+    });
+
+    it('rejects functions in event payloads', () => {
+      const scheduler = new EventScheduler();
+      expect(() =>
+        scheduler.schedule({
+          id: 'evt-fn',
+          type: 'TEST',
+          scheduledTimeSeconds: 100,
+          payload: { action: () => 'execute' },
+        })
+      ).toThrow(TypeError);
+
+      expect(() =>
+        scheduler.schedule({
+          id: 'evt-fn-root',
+          type: 'TEST',
+          scheduledTimeSeconds: 100,
+          payload: () => {},
+        })
+      ).toThrow(TypeError);
+    });
+
+    it('rejects symbols in event payloads', () => {
+      const scheduler = new EventScheduler();
+      expect(() =>
+        scheduler.schedule({
+          id: 'evt-sym',
+          type: 'TEST',
+          scheduledTimeSeconds: 100,
+          payload: { id: Symbol('test') },
+        })
+      ).toThrow(TypeError);
+    });
+
+    it('rejects non-plain object instances in event payloads', () => {
+      const scheduler = new EventScheduler();
+
+      // Date instance
+      expect(() =>
+        scheduler.schedule({
+          id: 'evt-date',
+          type: 'TEST',
+          scheduledTimeSeconds: 100,
+          payload: { timestamp: new Date() },
+        })
+      ).toThrow(/Non-plain object instance/);
+
+      // Map instance
+      expect(() =>
+        scheduler.schedule({
+          id: 'evt-map',
+          type: 'TEST',
+          scheduledTimeSeconds: 100,
+          payload: { map: new Map() },
+        })
+      ).toThrow(/Non-plain object instance/);
+
+      // Custom class instance
+      class SpacecraftCommand {
+        code = 42;
+      }
+      expect(() =>
+        scheduler.schedule({
+          id: 'evt-class',
+          type: 'TEST',
+          scheduledTimeSeconds: 100,
+          payload: new SpacecraftCommand(),
+        })
+      ).toThrow(/Non-plain object instance/);
+    });
+
+    it('detects and rejects circular references in event payloads', () => {
+      const scheduler = new EventScheduler();
+      const circularObj: any = { name: 'circular-root' };
+      circularObj.self = circularObj;
+
+      expect(() =>
+        scheduler.schedule({
+          id: 'evt-circ',
+          type: 'TEST',
+          scheduledTimeSeconds: 100,
+          payload: circularObj,
+        })
+      ).toThrow(/Circular reference detected/);
+
+      // Deep circular reference
+      const objA: any = { prop: 'a' };
+      const objB: any = { parent: objA };
+      objA.child = objB;
+
+      expect(() =>
+        scheduler.schedule({
+          id: 'evt-deep-circ',
+          type: 'TEST',
+          scheduledTimeSeconds: 100,
+          payload: objA,
+        })
+      ).toThrow(/Circular reference detected/);
+    });
+
+    it('unit tests deepCloneAndFreeze helper on primitive values', () => {
+      expect(deepCloneAndFreeze(42)).toBe(42);
+      expect(deepCloneAndFreeze('sector-17')).toBe('sector-17');
+      expect(deepCloneAndFreeze(true)).toBe(true);
+      expect(deepCloneAndFreeze(null)).toBe(null);
+      expect(deepCloneAndFreeze(undefined)).toBe(undefined);
+      expect(deepCloneAndFreeze(100n)).toBe(100n);
+    });
+  });
+
+  describe('Safe Event Pruning (Memory Management)', () => {
+    it('prunes executed, cancelled, and failed events while strictly preserving pending events', () => {
+      const scheduler = new EventScheduler();
+
+      // Schedule several events
+      const e1 = scheduler.schedule({ id: 'evt-exec', type: 'TEST', scheduledTimeSeconds: 100 });
+      const e2 = scheduler.schedule({ id: 'evt-cancel', type: 'TEST', scheduledTimeSeconds: 200 });
+      const e3 = scheduler.schedule({ id: 'evt-pending-old', type: 'TEST', scheduledTimeSeconds: 50 });
+      const e4 = scheduler.schedule({ id: 'evt-pending-future', type: 'TEST', scheduledTimeSeconds: 500 });
+
+      // Mark e1 as EXECUTED, e2 as CANCELLED
+      e1.status = 'EXECUTED';
+      scheduler.cancel(e2.id);
+
+      expect(scheduler.getPendingCount()).toBe(2);
+      expect(scheduler.getAllEvents()).toHaveLength(4);
+
+      // Prune all non-pending events
+      const pruned = scheduler.pruneEvents();
+      expect(pruned).toBe(2); // e1 and e2 pruned
+      expect(scheduler.getAllEvents()).toHaveLength(2);
+
+      // STRICT INVARIANT CHECK: Both pending events must remain intact
+      expect(scheduler.getEvent('evt-pending-old')).toBeDefined();
+      expect(scheduler.getEvent('evt-pending-old')?.status).toBe('PENDING');
+      expect(scheduler.getEvent('evt-pending-future')).toBeDefined();
+      expect(scheduler.getEvent('evt-pending-future')?.status).toBe('PENDING');
+      expect(scheduler.getPendingCount()).toBe(2);
+    });
+
+    it('respects olderThanMETSeconds filter during pruning', () => {
+      const scheduler = new EventScheduler();
+
+      const e1 = scheduler.schedule({ id: 'e1', type: 'TEST', scheduledTimeSeconds: 100 });
+      const e2 = scheduler.schedule({ id: 'e2', type: 'TEST', scheduledTimeSeconds: 500 });
+      e1.status = 'EXECUTED';
+      e2.status = 'EXECUTED';
+
+      // Prune only events scheduled at or before 200 s
+      const pruned = scheduler.pruneEvents({ olderThanMETSeconds: 200 });
+      expect(pruned).toBe(1);
+      expect(scheduler.getEvent('e1')).toBeUndefined();
+      expect(scheduler.getEvent('e2')).toBeDefined();
+      expect(scheduler.getEvent('e2')?.status).toBe('EXECUTED');
+    });
+
+    it('honors removeExecuted and removeCancelled option flags', () => {
+      const scheduler = new EventScheduler();
+
+      const e1 = scheduler.schedule({ id: 'e1', type: 'TEST', scheduledTimeSeconds: 100 });
+      const e2 = scheduler.schedule({ id: 'e2', type: 'TEST', scheduledTimeSeconds: 100 });
+      e1.status = 'EXECUTED';
+      scheduler.cancel(e2.id);
+
+      // Only prune cancelled events, preserve executed
+      const pruned = scheduler.pruneEvents({ removeExecuted: false, removeCancelled: true });
+      expect(pruned).toBe(1);
+      expect(scheduler.getEvent('e1')).toBeDefined();
+      expect(scheduler.getEvent('e2')).toBeUndefined();
     });
   });
 });

@@ -457,7 +457,44 @@ If a registered event handler throws an unhandled exception:
 
 ---
 
-## 12. Phase 3 API Reference
+## 12. Phase 3.1 Hardening & Reliability Guarantees
+
+### A. Re-Entrancy Protection
+To prevent recursion hazards, state desynchronization, and unpredictable simulation clock jumps:
+- `MissionEventEngine` maintains an explicit advancement lock (`isAdvancing`).
+- If an event handler invokes `advanceAndProcess()`, `advanceMinutes()`, `advanceHours()`, or `advanceDays()`, the engine immediately throws a descriptive `Error`:
+  `"MissionEventEngine: Re-entrant time advancement call detected. advanceAndProcess cannot be invoked recursively from within an event handler."`
+- The lock is acquired inside `advanceAndProcess` and guaranteed to be released in a `finally` block, ensuring subsequent simulation steps continue normally even if a handler throws.
+- Normal event registration and scheduling (`scheduleEvent`) from within handlers remain fully permitted and unrestricted.
+
+### B. Deep Payload Immutability & Type Protection
+Payload immutability is enforced via recursive cloning and freezing (`deepCloneAndFreeze`):
+- **Deep Immutability:** Nested plain objects and arrays are recursively cloned and frozen with `Object.freeze()`. Mutations in strict mode throw errors, preventing any handler from corrupting payload state for subsequent observers.
+- **Caller Isolation:** The caller's original object reference is never mutated or frozen.
+- **Type Whitelist:** Supports all JSON-compatible primitives (`number`, `string`, `boolean`, `null`, `undefined`, `bigint`), plain arrays, and plain objects (`prototype === Object.prototype` or `null`).
+- **Strict Type Validation:** Rejects functions, symbols, and non-plain object instances (e.g. `Date`, `Map`, `Set`, `RegExp`, custom class instances) with `TypeError`.
+- **Circular Reference Detection:** Employs a `WeakSet` traversal guard to detect and reject circular references with `TypeError`.
+
+### C. Same-Timestamp Chained Scheduling & Step Execution Limit
+When an operational event dynamically schedules secondary events at the current simulation timestamp:
+- The advancement engine operates an iterative loop: after executing a batch of due events, it checks whether any newly scheduled events have `scheduledTimeSeconds <= currentTimeSeconds`.
+- Chained events due at the current timestamp execute in the same simulation step in deterministic priority/FIFO order.
+- **Runaway Loop Protection:** To safeguard against infinite loops (e.g., mutually recursive event scheduling), the loop halts when total processed events reach `DEFAULT_MAX_EVENTS_PER_STEP` ($1,000$).
+- If the limit is reached, `stepLimitReached` is flagged as `true` in `TimeStepExecutionReport`, and remaining events are preserved in the scheduler with status `'PENDING'` (never cancelled or discarded).
+
+### D. Safe Memory Pruning (History Retention)
+Long simulations accumulate large numbers of executed and cancelled records. Explicit, safe pruning methods prevent unbounded memory consumption:
+- `EventScheduler.pruneEvents(options?: PruneEventsOptions): number`
+- `MissionEventEngine.pruneHistory(options?: PruneHistoryOptions): PruneHistoryResult`
+- **Strict Safety Invariant:** Pending events (`status === 'PENDING'`) are **never pruned**, regardless of timestamp filters. Only completed (`'EXECUTED'`), aborted (`'CANCELLED'`), or `'FAILED'` events can be pruned.
+- Supports granular filtering by `olderThanMETSeconds`, `removeExecuted`, `removeCancelled`, `removeFailed`, and `pruneExecutionHistory`.
+
+---
+
+## 13. Phase 3 & 3.1 API Reference
+
+### `constants.ts`
+- `DEFAULT_MAX_EVENTS_PER_STEP = 1000`: Default maximum events executed within a single advancement step.
 
 ### `operations/missionClock.ts`
 - `validateTimeIncrement(deltaSeconds: number, label?: string): number`
@@ -480,15 +517,21 @@ If a registered event handler throws an unhandled exception:
   - `advanceHours(hours: number, options?: AdvanceOptions): TimeStepResult`
   - `advanceDays(days: number, options?: AdvanceOptions): TimeStepResult`
   - `pause(): void`, `resume(): void`, `reset(): void`
+  - `getClockState(): Readonly<MissionClockState>`
+  - `getMETSeconds(): number`, `getFormattedMET(): string`
+  - `isRunning(): boolean`, `isPaused(): boolean`
 
 ### `operations/eventScheduler.ts`
 - `compareEvents(a: MissionEvent, b: MissionEvent): number`
+- `deepCloneAndFreeze<T>(payload: T, seen?: WeakSet<object>): T`
 - `class EventScheduler`
   - `schedule<T>(input: EventScheduleInput<T>, currentMETSeconds?: number): MissionEvent<T>`
   - `cancel(eventId: string): boolean`
   - `getEvent(eventId: string): MissionEvent | undefined`
+  - `getAllEvents(): MissionEvent[]`
   - `getPendingEvents(): MissionEvent[]`
   - `extractDueEvents(targetMETSeconds: number): MissionEvent[]`
+  - `pruneEvents(options?: PruneEventsOptions): number`
   - `clear(): void`
 
 ### `operations/missionEventEngine.ts`
@@ -498,15 +541,18 @@ If a registered event handler throws an unhandled exception:
   - `scheduleEvent<T>(input: EventScheduleInput<T>): MissionEvent<T>`
   - `cancelEvent(eventId: string): boolean`
   - `advanceAndProcess(durationSeconds: number, options?: AdvanceAndProcessOptions): TimeStepExecutionReport`
-  - `advanceMinutes(minutes: number): TimeStepExecutionReport`
-  - `advanceHours(hours: number): TimeStepExecutionReport`
-  - `advanceDays(days: number): TimeStepExecutionReport`
+  - `advanceMinutes(minutes: number, options?: AdvanceAndProcessOptions): TimeStepExecutionReport`
+  - `advanceHours(hours: number, options?: AdvanceAndProcessOptions): TimeStepExecutionReport`
+  - `advanceDays(days: number, options?: AdvanceAndProcessOptions): TimeStepExecutionReport`
   - `getExecutionHistory(): ReadonlyArray<EventExecutionResult>`
-  - `reset(): void`
+  - `pruneHistory(options?: PruneHistoryOptions): PruneHistoryResult`
+  - `getMaxEventsPerStep(): number`, `setMaxEventsPerStep(limit: number): void`
+  - `isAdvanceLocked(): boolean`
+  - `pause(): void`, `resume(): void`, `reset(): void`
 
 ---
 
-## 13. Public API Usage Example
+## 14. Public API Usage Example
 
 ```typescript
 import { MissionEventEngine } from './simulation';
@@ -552,7 +598,7 @@ console.log(`Processed ${report.eventsProcessedCount} events.`);
 
 ---
 
-## 14. Implemented Scope vs. Future Campaign Features
+## 15. Implemented Scope vs. Future Campaign Features
 
 | Capability | Phase 3 (Implemented) | Future Phases (Deferred) |
 | :--- | :--- | :--- |

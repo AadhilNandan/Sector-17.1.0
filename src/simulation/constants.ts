@@ -99,7 +99,13 @@ export const DEFAULT_MIN_OPERATING_TEMP_KELVIN = 233.15; // -40°C
 export const DEFAULT_MAX_OPERATING_TEMP_KELVIN = 333.15; // +60°C
 
 /**
- * Mission Operations Constants (Phase 3)
+ * Mission Operations Constants (Phase 3 & Phase 3.1)
  */
 export const DEFAULT_MISSION_EPOCH_SECONDS = 0;
 export const DEFAULT_EVENT_PRIORITY = 100;
+
+/**
+ * Default limit on events processed during a single simulation advance step (Phase 3.1)
+ * Prevents runaway infinite loops when events dynamically schedule same-timestamp child events.
+ */
+export const DEFAULT_MAX_EVENTS_PER_STEP = 1000;

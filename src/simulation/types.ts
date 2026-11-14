@@ -405,4 +405,27 @@ export interface TimeStepExecutionReport {
   failedEvents: EventExecutionResult[];
   skippedEvents: EventExecutionResult[];
   isPaused: boolean;
+  /** Whether the processing loop terminated because it hit maxEventsPerStep */
+  stepLimitReached: boolean;
+}
+
+export interface PruneEventsOptions {
+  /** If provided, only prune events with scheduledTimeSeconds <= olderThanMETSeconds */
+  olderThanMETSeconds?: number;
+  /** Whether to prune executed events (default: true) */
+  removeExecuted?: boolean;
+  /** Whether to prune cancelled events (default: true) */
+  removeCancelled?: boolean;
+  /** Whether to prune failed events (default: true) */
+  removeFailed?: boolean;
+}
+
+export interface PruneHistoryOptions extends PruneEventsOptions {
+  /** If true, also prunes execution records from engine execution history (default: true) */
+  pruneExecutionHistory?: boolean;
+}
+
+export interface PruneHistoryResult {
+  prunedSchedulerEvents: number;
+  prunedExecutionReports: number;
 }

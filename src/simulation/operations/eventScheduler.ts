@@ -5,7 +5,7 @@
  */
 
 import { DEFAULT_EVENT_PRIORITY } from '../constants';
-import type { MissionEvent, EventScheduleInput } from '../types';
+import type { MissionEvent, EventScheduleInput, PruneEventsOptions } from '../types';
 
 /**
  * Deterministic comparison function for sorting mission events:
@@ -28,16 +28,63 @@ export function compareEvents(a: MissionEvent, b: MissionEvent): number {
 }
 
 /**
- * Deep clones or freezes payload to prevent unexpected external mutation
+ * Recursively clones and deeply freezes plain objects and arrays to ensure total payload immutability.
+ * Rejects functions, symbols, non-plain object instances, and circular references with TypeError.
+ *
+ * @param payload The raw payload data provided by the caller
+ * @param seen WeakSet tracking visited objects to detect and prevent circular references
+ * @returns Deeply cloned and deeply frozen payload
+ * @throws TypeError on unsupported types (functions, symbols, non-plain objects) or circular references
  */
-function protectPayload<T>(payload: T): T {
-  if (payload === undefined || payload === null) {
+export function deepCloneAndFreeze<T>(payload: T, seen: WeakSet<object> = new WeakSet()): T {
+  if (payload === null || payload === undefined) {
     return payload;
   }
-  if (typeof payload === 'object') {
-    return Object.freeze({ ...payload });
+
+  const type = typeof payload;
+
+  if (type === 'number' || type === 'string' || type === 'boolean' || type === 'bigint') {
+    return payload;
   }
-  return payload;
+
+  if (type === 'symbol') {
+    throw new TypeError('EventScheduler: Symbol types are not supported in event payloads.');
+  }
+
+  if (type === 'function') {
+    throw new TypeError('EventScheduler: Functions are not supported in event payloads.');
+  }
+
+  if (type === 'object') {
+    const obj = payload as unknown as object;
+
+    if (seen.has(obj)) {
+      throw new TypeError('EventScheduler: Circular reference detected in event payload.');
+    }
+    seen.add(obj);
+
+    if (Array.isArray(payload)) {
+      const clonedArray = payload.map((item) => deepCloneAndFreeze(item, seen));
+      return Object.freeze(clonedArray) as unknown as T;
+    }
+
+    const proto = Object.getPrototypeOf(payload);
+    if (proto !== Object.prototype && proto !== null) {
+      const constructorName = (payload as object).constructor?.name || 'Unknown';
+      throw new TypeError(
+        `EventScheduler: Non-plain object instance '${constructorName}' is not supported in event payloads.`
+      );
+    }
+
+    const clonedObj: Record<string, unknown> = {};
+    for (const key of Object.keys(payload)) {
+      clonedObj[key] = deepCloneAndFreeze((payload as Record<string, unknown>)[key], seen);
+    }
+
+    return Object.freeze(clonedObj) as unknown as T;
+  }
+
+  throw new TypeError(`EventScheduler: Unsupported payload type '${type}'.`);
 }
 
 /**
@@ -102,7 +149,7 @@ export class EventScheduler {
       id: input.id.trim(),
       type: input.type.trim(),
       scheduledTimeSeconds: input.scheduledTimeSeconds,
-      payload: protectPayload(input.payload as T),
+      payload: deepCloneAndFreeze(input.payload as T),
       priority,
       sequenceNumber: this.sequenceCounter,
       status: 'PENDING',
@@ -193,6 +240,50 @@ export class EventScheduler {
       }
     }
     return count;
+  }
+
+  /**
+   * Safely prunes executed, cancelled, or failed events from scheduler storage.
+   * INVARIANT: Events with status 'PENDING' are NEVER pruned.
+   *
+   * @param options PruneEventsOptions
+   * @returns Number of events successfully pruned
+   */
+  public pruneEvents(options: PruneEventsOptions = {}): number {
+    const {
+      olderThanMETSeconds,
+      removeExecuted = true,
+      removeCancelled = true,
+      removeFailed = true,
+    } = options;
+
+    let prunedCount = 0;
+
+    for (const [id, event] of this.events.entries()) {
+      // Strict invariant: Pending events must never be deleted
+      if (event.status === 'PENDING') {
+        continue;
+      }
+
+      if (event.status === 'EXECUTED' && !removeExecuted) {
+        continue;
+      }
+      if (event.status === 'CANCELLED' && !removeCancelled) {
+        continue;
+      }
+      if (event.status === 'FAILED' && !removeFailed) {
+        continue;
+      }
+
+      if (olderThanMETSeconds !== undefined && event.scheduledTimeSeconds > olderThanMETSeconds) {
+        continue;
+      }
+
+      this.events.delete(id);
+      prunedCount++;
+    }
+
+    return prunedCount;
   }
 
   /**

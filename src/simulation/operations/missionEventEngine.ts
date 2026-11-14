@@ -13,6 +13,7 @@
 
 import { TimeController } from './timeController';
 import { EventScheduler } from './eventScheduler';
+import { DEFAULT_MAX_EVENTS_PER_STEP } from '../constants';
 import type {
   MissionEvent,
   EventScheduleInput,
@@ -20,6 +21,8 @@ import type {
   MissionEventHandler,
   MissionExecutionContext,
   TimeStepExecutionReport,
+  PruneHistoryOptions,
+  PruneHistoryResult,
 } from '../types';
 
 export interface AdvanceAndProcessOptions {
@@ -35,6 +38,8 @@ export class MissionEventEngine {
   private scheduler: EventScheduler;
   private handlers: Map<string, MissionEventHandler> = new Map();
   private executionHistory: EventExecutionResult[] = [];
+  private isAdvancing: boolean = false;
+  private maxEventsPerStep: number = DEFAULT_MAX_EVENTS_PER_STEP;
 
   constructor(epochTimestampSeconds?: number, startRunning: boolean = true) {
     this.timeController = new TimeController(epochTimestampSeconds, startRunning);
@@ -75,9 +80,38 @@ export class MissionEventEngine {
   }
 
   public reset(): void {
+    this.isAdvancing = false;
     this.timeController.reset();
     this.scheduler.clear();
     this.executionHistory = [];
+  }
+
+  /**
+   * Returns whether time advancement is currently active (re-entrancy lock engaged).
+   */
+  public isAdvanceLocked(): boolean {
+    return this.isAdvancing;
+  }
+
+  /**
+   * Gets the maximum number of events processed within a single simulation step.
+   */
+  public getMaxEventsPerStep(): number {
+    return this.maxEventsPerStep;
+  }
+
+  /**
+   * Sets the maximum number of events processed within a single simulation step.
+   *
+   * @param limit Positive integer
+   */
+  public setMaxEventsPerStep(limit: number): void {
+    if (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0 || !Number.isInteger(limit)) {
+      throw new TypeError(
+        `MissionEventEngine.setMaxEventsPerStep: Limit must be a positive integer. Received: ${limit}`
+      );
+    }
+    this.maxEventsPerStep = limit;
   }
 
   // Handler Registration
@@ -129,19 +163,48 @@ export class MissionEventEngine {
   }
 
   /**
+   * Safely prunes execution history records and delegates event pruning to the scheduler.
+   *
+   * @param options PruneHistoryOptions
+   * @returns PruneHistoryResult detailing counts of pruned records and events
+   */
+  public pruneHistory(options: PruneHistoryOptions = {}): PruneHistoryResult {
+    const { olderThanMETSeconds, pruneExecutionHistory = true } = options;
+
+    let prunedExecutionReports = 0;
+    if (pruneExecutionHistory) {
+      const initialCount = this.executionHistory.length;
+      this.executionHistory = this.executionHistory.filter((record) => {
+        if (olderThanMETSeconds !== undefined) {
+          return record.executedAtSeconds > olderThanMETSeconds;
+        }
+        return false;
+      });
+      prunedExecutionReports = initialCount - this.executionHistory.length;
+    }
+
+    const prunedSchedulerEvents = this.scheduler.pruneEvents(options);
+
+    return {
+      prunedSchedulerEvents,
+      prunedExecutionReports,
+    };
+  }
+
+  /**
    * Advances simulation time by durationSeconds and executes all events due during the interval.
    *
    * Execution Flow:
-   * 1. Checks pause state. If paused and forceWhilePaused is false, returns early without advancing.
-   * 2. Calculates target MET.
-   * 3. Extracts all due events with scheduledTime <= targetMET, sorted deterministically:
-   *    (time ascending -> priority descending -> sequence ascending -> id ascending).
-   * 4. Advances simulation clock to targetMET.
-   * 5. For each due event:
-   *    - Guards against double-execution or cancelled status.
-   *    - Invokes registered handler inside error-containment boundary.
-   *    - Records result in execution history.
-   * 6. Returns a comprehensive TimeStepExecutionReport.
+   * 1. Re-entrancy Guard: Throws error if called while an existing advancement step is active.
+   * 2. Checks pause state. If paused and forceWhilePaused is false, returns early without advancing.
+   * 3. Sets re-entrancy lock (isAdvancing = true) released in a strict finally block.
+   * 4. Advances simulation clock to target MET.
+   * 5. In a loop up to maxEventsPerStep:
+   *    - Extracts due pending events (scheduledTime <= currentTime).
+   *    - Dispatches to registered handlers inside error containment boundary.
+   *    - Newly scheduled events at the current simulation timestamp are picked up in subsequent iterations.
+   * 6. If maxEventsPerStep limit is reached, halts processing for the step and preserves remaining events as PENDING.
+   * 7. Returns a comprehensive TimeStepExecutionReport.
    *
    * @param durationSeconds Seconds to advance
    * @param options AdvanceAndProcessOptions
@@ -151,6 +214,12 @@ export class MissionEventEngine {
     durationSeconds: number,
     options: AdvanceAndProcessOptions = {}
   ): TimeStepExecutionReport {
+    if (this.isAdvancing) {
+      throw new Error(
+        'MissionEventEngine: Re-entrant time advancement call detected. advanceAndProcess cannot be invoked recursively from within an event handler.'
+      );
+    }
+
     const previousTimeSeconds = this.getMETSeconds();
 
     // Check pause condition
@@ -164,97 +233,133 @@ export class MissionEventEngine {
         failedEvents: [],
         skippedEvents: [],
         isPaused: true,
+        stepLimitReached: false,
       };
     }
 
-    const timeStep = this.timeController.advance(durationSeconds, options);
-    const currentTimeSeconds = timeStep.currentMETSeconds;
+    this.isAdvancing = true;
 
-    // Extract all due events up to the new simulation time
-    const dueEvents = this.scheduler.extractDueEvents(currentTimeSeconds);
+    try {
+      const timeStep = this.timeController.advance(durationSeconds, options);
+      const currentTimeSeconds = timeStep.currentMETSeconds;
 
-    const executedEvents: EventExecutionResult[] = [];
-    const failedEvents: EventExecutionResult[] = [];
-    const skippedEvents: EventExecutionResult[] = [];
+      const executedEvents: EventExecutionResult[] = [];
+      const failedEvents: EventExecutionResult[] = [];
+      const skippedEvents: EventExecutionResult[] = [];
+      let totalProcessedCount = 0;
+      let stepLimitReached = false;
 
-    const context: MissionExecutionContext = {
-      metSeconds: currentTimeSeconds,
-      currentTimestampSeconds: this.timeController.getClockState().currentTimestampSeconds,
-      stepCount: this.timeController.getClockState().stepCount,
-    };
-
-    for (const event of dueEvents) {
-      // Guard: Cancelled events must not execute
-      if (event.status === 'CANCELLED') {
-        const skippedResult: EventExecutionResult = {
-          eventId: event.id,
-          eventType: event.type,
-          scheduledTimeSeconds: event.scheduledTimeSeconds,
-          executedAtSeconds: currentTimeSeconds,
-          status: 'SKIPPED',
-          success: false,
-          payload: event.payload,
-          error: 'Event was cancelled prior to execution.',
-        };
-        skippedEvents.push(skippedResult);
-        this.executionHistory.push(skippedResult);
-        continue;
-      }
-
-      // Guard: Prevent duplicate execution
-      if (event.status === 'EXECUTED') {
-        continue;
-      }
-
-      const handler = this.handlers.get(event.type);
-
-      try {
-        let handlerResult: unknown = undefined;
-        if (handler) {
-          handlerResult = handler(event, context);
+      while (totalProcessedCount < this.maxEventsPerStep) {
+        const dueEvents = this.scheduler.extractDueEvents(currentTimeSeconds);
+        if (dueEvents.length === 0) {
+          break;
         }
 
-        event.status = 'EXECUTED';
-        const successResult: EventExecutionResult = {
-          eventId: event.id,
-          eventType: event.type,
-          scheduledTimeSeconds: event.scheduledTimeSeconds,
-          executedAtSeconds: currentTimeSeconds,
-          status: 'EXECUTED',
-          success: true,
-          payload: event.payload,
-          result: handlerResult,
-        };
-        executedEvents.push(successResult);
-        this.executionHistory.push(successResult);
-      } catch (err) {
-        // Error containment: One failing handler must never corrupt the scheduler
-        event.status = 'FAILED';
-        const failureResult: EventExecutionResult = {
-          eventId: event.id,
-          eventType: event.type,
-          scheduledTimeSeconds: event.scheduledTimeSeconds,
-          executedAtSeconds: currentTimeSeconds,
-          status: 'FAILED',
-          success: false,
-          payload: event.payload,
-          error: err instanceof Error ? err.message : String(err),
-        };
-        failedEvents.push(failureResult);
-        this.executionHistory.push(failureResult);
-      }
-    }
+        let processedInPass = 0;
 
-    return {
-      previousTimeSeconds,
-      currentTimeSeconds,
-      timeAdvancedSeconds: timeStep.advancedSeconds,
-      eventsProcessedCount: executedEvents.length + failedEvents.length,
-      executedEvents,
-      failedEvents,
-      skippedEvents,
-      isPaused: this.isPaused(),
-    };
+        for (const event of dueEvents) {
+          if (totalProcessedCount >= this.maxEventsPerStep) {
+            stepLimitReached = true;
+            break;
+          }
+
+          // Guard: Cancelled events must not execute
+          if (event.status === 'CANCELLED') {
+            const skippedResult: EventExecutionResult = {
+              eventId: event.id,
+              eventType: event.type,
+              scheduledTimeSeconds: event.scheduledTimeSeconds,
+              executedAtSeconds: currentTimeSeconds,
+              status: 'SKIPPED',
+              success: false,
+              payload: event.payload,
+              error: 'Event was cancelled prior to execution.',
+            };
+            skippedEvents.push(skippedResult);
+            this.executionHistory.push(skippedResult);
+            continue;
+          }
+
+          // Guard: Prevent duplicate execution
+          if (event.status === 'EXECUTED') {
+            continue;
+          }
+
+          const context: MissionExecutionContext = {
+            metSeconds: currentTimeSeconds,
+            currentTimestampSeconds: this.timeController.getClockState().currentTimestampSeconds,
+            stepCount: this.timeController.getClockState().stepCount,
+          };
+
+          const handler = this.handlers.get(event.type);
+
+          try {
+            let handlerResult: unknown = undefined;
+            if (handler) {
+              handlerResult = handler(event, context);
+            }
+
+            event.status = 'EXECUTED';
+            const successResult: EventExecutionResult = {
+              eventId: event.id,
+              eventType: event.type,
+              scheduledTimeSeconds: event.scheduledTimeSeconds,
+              executedAtSeconds: currentTimeSeconds,
+              status: 'EXECUTED',
+              success: true,
+              payload: event.payload,
+              result: handlerResult,
+            };
+            executedEvents.push(successResult);
+            this.executionHistory.push(successResult);
+          } catch (err) {
+            // Error containment: One failing handler must never corrupt the scheduler
+            event.status = 'FAILED';
+            const failureResult: EventExecutionResult = {
+              eventId: event.id,
+              eventType: event.type,
+              scheduledTimeSeconds: event.scheduledTimeSeconds,
+              executedAtSeconds: currentTimeSeconds,
+              status: 'FAILED',
+              success: false,
+              payload: event.payload,
+              error: err instanceof Error ? err.message : String(err),
+            };
+            failedEvents.push(failureResult);
+            this.executionHistory.push(failureResult);
+          }
+
+          totalProcessedCount++;
+          processedInPass++;
+        }
+
+        if (stepLimitReached || processedInPass === 0) {
+          break;
+        }
+      }
+
+      // Check if there are still pending due events remaining after loop
+      if (totalProcessedCount >= this.maxEventsPerStep) {
+        const remainingDue = this.scheduler.extractDueEvents(currentTimeSeconds);
+        if (remainingDue.length > 0) {
+          stepLimitReached = true;
+        }
+      }
+
+      return {
+        previousTimeSeconds,
+        currentTimeSeconds,
+        timeAdvancedSeconds: timeStep.advancedSeconds,
+        eventsProcessedCount: executedEvents.length + failedEvents.length,
+        executedEvents,
+        failedEvents,
+        skippedEvents,
+        isPaused: this.isPaused(),
+        stepLimitReached,
+      };
+    } finally {
+      this.isAdvancing = false;
+    }
   }
 
   public advanceMinutes(minutes: number, options: AdvanceAndProcessOptions = {}): TimeStepExecutionReport {
