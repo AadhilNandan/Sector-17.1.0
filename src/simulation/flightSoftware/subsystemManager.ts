@@ -239,6 +239,10 @@ export class SubsystemManager {
     this.subsystems.set(subsystem.type, subsystem);
   }
 
+  public unregisterSubsystem(type: SubsystemType): boolean {
+    return this.subsystems.delete(type);
+  }
+
   public getSubsystem(type: SubsystemType): ISubsystem | undefined {
     return this.subsystems.get(type);
   }

@@ -22,12 +22,15 @@ import { CommandExecutor } from './commandExecutor';
 import { StorageRetentionManager } from './storageRetention';
 import { transformSpacecraftPosition } from './coordinateTransform';
 import type { ScienceProcessingManager } from '../science/scienceProcessingManager';
+import type { MissionDecisionManager } from '../missionDecision/missionDecisionManager';
 import type { SpacecraftPointingTarget } from '../communications/types';
 import type {
   FlightComputerConfig,
   FlightComputerStepReport,
   SpacecraftPositionState,
   MissionExecutionState,
+  SubsystemType,
+  SubsystemStatus,
 } from './types';
 
 export class FlightComputer {
@@ -40,6 +43,7 @@ export class FlightComputer {
   private commManager?: CommunicationManager;
   private eventEngine?: MissionEventEngine;
   private scienceManager?: ScienceProcessingManager;
+  private decisionManager?: MissionDecisionManager;
 
   private currentPosition: SpacecraftPositionState;
 
@@ -64,6 +68,7 @@ export class FlightComputer {
     };
 
     this.wireAutomatedSafety();
+    this.registerBuiltInCommandHandlers();
   }
 
   /**
@@ -102,6 +107,156 @@ export class FlightComputer {
     });
   }
 
+  /**
+   * Registers default flight computer command handlers for operational commanding (C-05).
+   */
+  private registerBuiltInCommandHandlers(): void {
+    // 1. START_SCIENCE_SURVEY
+    this.commandExecutor.registerHandler(
+      'START_SCIENCE_SURVEY',
+      async (payload: any, context) => {
+        const sciSub = this.subsystemManager.getSubsystem('SCIENCE');
+        if (!sciSub) {
+          throw new Error("Cannot start science survey: 'SCIENCE' subsystem is not present on spacecraft.");
+        }
+        const mode = payload?.mode ?? 'SURVEY';
+        if (this.scienceManager) {
+          this.scienceManager.getSubsystem().setInstrumentMode('REASON', mode);
+          this.scienceManager.getSubsystem().setInstrumentMode('MASPEX', mode);
+        }
+        return {
+          status: 'SURVEY_STARTED',
+          mode,
+          currentMET: context.currentMETSeconds,
+        };
+      },
+      { allowInSafeMode: false, targetSubsystem: 'SCIENCE' }
+    );
+
+    // 2. RECONFIGURE_SCIENCE_PAYLOAD
+    this.commandExecutor.registerHandler(
+      'RECONFIGURE_SCIENCE_PAYLOAD',
+      async (payload: any, context) => {
+        const sciSub = this.subsystemManager.getSubsystem('SCIENCE');
+        if (!sciSub) {
+          throw new Error("Cannot reconfigure science payload: 'SCIENCE' subsystem is not present on spacecraft.");
+        }
+        const mode = payload?.mode ?? 'HIGH_RESOLUTION';
+        const targetAnomalyId = payload?.targetAnomalyId;
+        if (this.scienceManager) {
+          this.scienceManager.getSubsystem().setInstrumentMode('REASON', mode);
+          this.scienceManager.getSubsystem().setInstrumentMode('MASPEX', mode);
+        }
+        return {
+          status: 'RECONFIGURED',
+          mode,
+          targetAnomalyId,
+          currentMET: context.currentMETSeconds,
+        };
+      },
+      { allowInSafeMode: false, targetSubsystem: 'SCIENCE' }
+    );
+
+    // 3. SET_SUBSYSTEM_POWER_STATE
+    this.commandExecutor.registerHandler(
+      'SET_SUBSYSTEM_POWER_STATE',
+      async (payload: any, context) => {
+        const targetSub = payload?.subsystem as SubsystemType | undefined;
+        const targetState = payload?.state as SubsystemStatus | undefined;
+        const mode = payload?.mode as string | undefined;
+
+        if (targetSub) {
+          const sub = this.subsystemManager.getSubsystem(targetSub);
+          if (!sub) {
+            throw new Error(`Cannot set power state: Subsystem '${targetSub}' not found.`);
+          }
+          if (targetState) {
+            sub.setStatus(targetState);
+          }
+        } else if (mode === 'CONSERVATION') {
+          const sciSub = this.subsystemManager.getSubsystem('SCIENCE');
+          if (sciSub && sciSub.getStatus() === 'NOMINAL') {
+            sciSub.setStatus('OFF');
+          }
+        }
+        return {
+          status: 'POWER_STATE_UPDATED',
+          subsystem: targetSub,
+          targetState,
+          mode,
+          currentMET: context.currentMETSeconds,
+        };
+      },
+      { allowInSafeMode: true }
+    );
+
+    // 4. INITIATE_DOWNLINK_TRANSMISSION
+    this.commandExecutor.registerHandler(
+      'INITIATE_DOWNLINK_TRANSMISSION',
+      async (payload: any, context) => {
+        const commSub = this.subsystemManager.getSubsystem('COMMUNICATIONS');
+        if (!commSub) {
+          throw new Error("Cannot initiate downlink: 'COMMUNICATIONS' subsystem is not present on spacecraft.");
+        }
+        let windowActive = false;
+        if (this.commManager) {
+          const pointing = this.getResolvedECEFPosition(context.currentMETSeconds);
+          const windows = this.commManager.evaluateVisibility(pointing, context.currentMETSeconds);
+          windowActive = windows.length > 0;
+        }
+        const packetIds = payload?.packetIds;
+        return {
+          status: 'DOWNLINK_INITIATED',
+          windowActive,
+          packetIds: Array.isArray(packetIds) ? packetIds : [],
+          currentMET: context.currentMETSeconds,
+        };
+      },
+      { allowInSafeMode: false, targetSubsystem: 'COMMUNICATIONS' }
+    );
+
+    // 5. DEPLOY_SURFACE_LANDER
+    this.commandExecutor.registerHandler(
+      'DEPLOY_SURFACE_LANDER',
+      async (payload: any, context) => {
+        const landerSub = this.subsystemManager.getSubsystem('LANDER_ROVER');
+        if (!landerSub) {
+          throw new Error("Cannot deploy surface lander: 'LANDER_ROVER' subsystem is not present on spacecraft.");
+        }
+        if (landerSub.getStatus() === 'FAULT') {
+          throw new Error("Cannot deploy surface lander: LANDER_ROVER subsystem is in 'FAULT' state.");
+        }
+        landerSub.setStatus('NOMINAL');
+        return {
+          status: 'LANDER_DEPLOYED',
+          siteTarget: payload?.siteTarget ?? 'EUROPA-CONAMARA-CHAOS',
+          currentMET: context.currentMETSeconds,
+        };
+      },
+      { allowInSafeMode: false }
+    );
+
+    // 6. TRANSITION_FLIGHT_STATE
+    this.commandExecutor.registerHandler(
+      'TRANSITION_FLIGHT_STATE',
+      async (payload: any, context) => {
+        const targetState = payload?.targetState;
+        const reason = payload?.reason ?? 'Ground commanded flight state transition';
+        if (!targetState) {
+          throw new Error("TRANSITION_FLIGHT_STATE: 'targetState' must be specified in command payload.");
+        }
+        this.transitionState(targetState, reason);
+        return {
+          status: 'TRANSITION_COMPLETE',
+          previousState: this.executionController.getState(),
+          targetState,
+          currentMET: context.currentMETSeconds,
+        };
+      },
+      { allowInSafeMode: true }
+    );
+  }
+
   /* -------------------------------------------------------------------------- */
   /* Component Accessors                                                        */
   /* -------------------------------------------------------------------------- */
@@ -138,6 +293,10 @@ export class FlightComputer {
     return this.scienceManager;
   }
 
+  public getDecisionManager(): MissionDecisionManager | undefined {
+    return this.decisionManager;
+  }
+
   public getEventEngine(): MissionEventEngine | undefined {
     return this.eventEngine;
   }
@@ -167,6 +326,10 @@ export class FlightComputer {
 
     if (this.scienceManager) {
       this.scienceManager.attachEventEngine(engine);
+    }
+
+    if (this.decisionManager) {
+      this.decisionManager.attachEventEngine(engine);
     }
 
     this.commandExecutor.attachDependencies({
@@ -211,6 +374,15 @@ export class FlightComputer {
     }
 
     scienceManager.attachRetentionManager(this.retentionManager);
+  }
+
+  public attachDecisionManager(decisionManager: MissionDecisionManager): void {
+    this.decisionManager = decisionManager;
+    decisionManager.attachFlightComputer(this);
+
+    if (this.eventEngine) {
+      decisionManager.attachEventEngine(this.eventEngine);
+    }
   }
 
   /* -------------------------------------------------------------------------- */
@@ -329,6 +501,11 @@ export class FlightComputer {
 
     // 6. Step Subsystems
     this.subsystemManager.step(durationSeconds, currentMET);
+
+    // 7. Step Mission Decision Engine (if attached)
+    if (this.decisionManager) {
+      this.decisionManager.step(durationSeconds, currentMET);
+    }
 
     const activeFaults = this.faultManager.getActiveFaults();
     const criticalFaults = this.faultManager.getFaultsBySeverity('CRITICAL');

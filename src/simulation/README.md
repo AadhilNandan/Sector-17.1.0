@@ -975,3 +975,119 @@ Evaluates derived Level 2 products using quantitative, deterministic threshold r
 - **SAFE_MODE Inhibition:** Entering `SAFE_MODE` automatically commands `SciencePayloadSubsystem` to `SAFE`, powers down active emitters, and strictly blocks science observation execution.
 - **Storage Protection:** Observations allocate bytes in `OnboardStorage`. If capacity is exceeded, `CapacityExceededError` is thrown, preventing silent packet loss.
 - **Downlink & Purge Invariants:** Science products queued in `TelemetryQueue` downlink during visible DSN passes over OWLT, ground receipt triggers return ACK uplink, and `StorageRetentionManager` preserves data until explicit purge.
+
+---
+
+## 7. Mission Decision & Response Engine (Phase 5.3)
+
+The Mission Decision & Response subsystem (`src/simulation/missionDecision/`) bridges scientific findings and anomaly detections from Phase 5.2 to real spacecraft engineering consequences and flight software command execution.
+
+### A. Architectural Overview
+
+```
+                      +---------------------------------------+
+                      |       Decision Evidence Manager       |
+                      |  (Science Products, Anomalies, Telemetry)
+                      +-------------------+-------------------+
+                                          |
+                                          v
+      +-----------------------------------+-----------------------------------+
+      |                                   |                                   |
+      v                                   v                                   v
++------------------+            +--------------------+              +--------------------+
+| Objective        |            | Option Generator   |              | Risk Assessment    |
+| Evaluator        |            | & Context Builder  |              | Engine             |
++------------------+            +---------+----------+              +---------+----------+
+                                          |                                   |
+                                          v                                   v
+                                +-----------------------------------------------+
+                                |              Decision Validator               |
+                                |    (FEASIBLE / INFEASIBLE / INCOMPLETE / EXPIRED)
+                                +-----------------------+-----------------------+
+                                                        |
+                                                        v
+                                +-----------------------------------------------+
+                                |        Decision Authorization Engine          |
+                                |     (PROPOSED -> APPROVED / REJECTED)         |
+                                +-----------------------+-----------------------+
+                                                        |
+                                                        v
+                                +-----------------------------------------------+
+                                |              Decision Executor                |
+                                |   (Pre-flight Revalidation & Safe-Mode Gate)  |
+                                +-----------------------+-----------------------+
+                                                        |
+                                                        +-----------------------------------+
+                                                        |                                   |
+                                                        v                                   v
+                                        +-------------------------------+   +-------------------------------+
+                                        |    Consequence Engine         |   |    Decision History Tracker   |
+                                        |  (Objectives, Resources,      |   |  (Immutable, Frozen Audit Log |
+                                        |   Commands, Telemetry)        |   |   Keyed Strictly by MET)      |
+                                        +-------------------------------+   +-------------------------------+
+```
+
+### B. Core Subsystem Modules
+
+1. **`decisionEvidence.ts` (DecisionEvidenceManager):**
+   - Ingests Level 2 science products, confirmed anomalies, subsystem statuses, and integrated engineering telemetry snapshots.
+   - Preserves strict provenance (`VERIFIED`, `SIMPLIFIED`, `FICTIONAL`, `UNVERIFIED`).
+   - Missing evidence is never interpreted as confirmed discovery.
+   - Fictional constructs (e.g., Relic-Omega narrative elements) are strictly flagged (`isFictionalConstruct: true`) and prevented from fulfilling physical science objectives.
+
+2. **`missionObjectiveEvaluator.ts` (MissionObjectiveEvaluator):**
+   - Deterministic evaluation of mission objectives (`NOT_STARTED`, `IN_PROGRESS`, `BLOCKED`, `COMPLETED`, `FAILED`).
+   - Prerequisite gating: Unmet prerequisites lock objectives in `BLOCKED` status.
+   - Deadline enforcement: Missing deadlines transitions objectives to `FAILED` with explicit MET failure reasons.
+   - Pre-configured with Expedition-V objectives:
+     - `EXP-V-OBJ-01`: Subsurface Ocean Acoustic/Radar Characterization (REASON).
+     - `EXP-V-OBJ-02`: Plume Volatile & Organic Signature Detection (MASPEX).
+     - `EXP-V-OBJ-03`: Co-located Hydrothermal Ocean Anomaly Verification.
+     - `EXP-V-OBJ-04`: Deep Space Network Telemetry Downlink.
+     - `EXP-V-OBJ-05`: Europa Surface Lander Deployment Readiness.
+
+3. **`riskAssessment.ts` (RiskAssessmentEngine):**
+   - Quantitative evaluation of candidate decisions against spacecraft safety, active critical faults, power margins, thermal operating boundaries, propellant budgets, storage headroom, and DSN visibility.
+   - Hard aerospace constraints (active critical faults, `SAFE_MODE`, power deficits, thermal breaches) strictly cannot be overridden by high scientific-return scores.
+   - Risk scores are explicitly labeled as deterministic engineering heuristics in $[0.0, 100.0]$, not physical or Bayesian probabilities.
+
+4. **`decisionOptionGenerator.ts` (DecisionOptionGenerator):**
+   - Contextual synthesis of aerospace response options grounded in verified evidence:
+     - `CONTINUE_INVESTIGATION`: Science surveys along current flyby track.
+     - `PRIORITIZE_ANOMALY`: Sensor reconfiguration focused on confirmed anomaly features.
+     - `PRESERVE_SPACECRAFT`: Load-shedding and thermal conservation.
+     - `TRANSMIT_FINDINGS`: Queue science telemetry for Earth downlink.
+     - `DEPLOY_LANDER`: Surface lander deployment sequence (strictly requires `LANDER_ROVER` subsystem architecture and surface reconnaissance).
+     - `ABORT_OR_SUSPEND`: Controlled operational suspension / transition to `SAFE_MODE`.
+
+5. **`decisionValidator.ts` (DecisionValidator):**
+   - Validates options into 4 deterministic states:
+     - `FEASIBLE`: All engineering prerequisites, power margins, and safety gates satisfied.
+     - `INFEASIBLE`: Hard safety constraints violated or physical resource shortages.
+     - `INCOMPLETE`: Missing engineering telemetry measurements (distinguished from resource shortages; incomplete options are NEVER presented as feasible).
+     - `EXPIRED`: Operational MET expiration deadline has passed.
+
+6. **`decisionAuthorization.ts` (DecisionAuthorizationEngine):**
+   - Enforces the strict decision lifecycle:
+     $$\text{PROPOSED} \longrightarrow \text{APPROVED} \Big/ \text{REJECTED} \longrightarrow \text{EXECUTING} \longrightarrow \text{EXECUTED} \Big/ \text{FAILED}$$
+   - Only explicitly approved decisions may execute. Rejected or expired decisions cannot execute.
+   - Duplicate execution and duplicate proposals are strictly prevented.
+
+7. **`decisionExecutor.ts` (DecisionExecutor):**
+   - Executes approved decisions through existing flight software avionics:
+     - Dispatches typed `CommandPacket`s through `CommandExecutor`.
+     - Reconfigures subsystems through `SubsystemManager` and `SciencePayloadSubsystem`.
+     - Queues telemetry frames through `TelemetryQueue` and `CommunicationManager`.
+     - Safe-mode authority: SAFE_MODE restrictions remain authoritative.
+   - Pre-flight Revalidation Gate: Re-validates spacecraft health immediately prior to execution; if conditions changed (e.g. safe-mode triggered), execution safely aborts.
+
+8. **`missionConsequenceEngine.ts` (MissionConsequenceEngine):**
+   - Records explicit, traceable consequences: objective progression, resource expenditure, subsystem state changes, telemetry frames queued, and flight commands dispatched.
+
+9. **`decisionHistory.ts` (DecisionHistoryTracker):**
+   - Maintains an append-only, immutable audit log of all decision proposals, validations, authorizations, execution telemetry, and consequences.
+   - Keyed strictly by Mission Elapsed Time (MET) seconds, never wall-clock time (`Date.now()`).
+   - History snapshots are frozen (`Object.freeze`) to prevent retroactive tampering.
+
+10. **`missionDecisionManager.ts` (MissionDecisionManager):**
+    - High-level coordinator wiring all decision modules with `FlightComputer`, `CommunicationManager`, `ScienceProcessingManager`, and `MissionEventEngine`.
