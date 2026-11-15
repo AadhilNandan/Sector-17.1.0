@@ -61,7 +61,7 @@ export const DecisionEvidencePanel: React.FC<DecisionEvidencePanelProps> = ({
     switch (prov) {
       case 'VERIFIED':
         return {
-          label: 'VERIFIED PHYSICAL',
+          label: 'VERIFIED SIMULATION',
           pill: 'bg-[#31C48D]/20 text-[#31C48D] border-[#31C48D]/40',
           icon: <CheckCircle2 size={11} />,
         };

@@ -61,6 +61,9 @@ export interface SpacecraftEngineeringSnapshot {
   readonly storageCapacityBytes?: number;
   readonly isCommWindowActive?: boolean;
   readonly currentRoundTripLightTimeSeconds?: number;
+  readonly parkingOrbitPrerequisiteMet?: boolean;
+  readonly navigationPhase?: string;
+  readonly campaignStageId?: string;
 }
 
 /* -------------------------------------------------------------------------- */

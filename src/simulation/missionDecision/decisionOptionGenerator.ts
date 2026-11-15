@@ -186,6 +186,47 @@ export class DecisionOptionGenerator {
         commandTypeToDispatch: 'DEPLOY_SURFACE_LANDER',
         commandPayload: { siteTarget: 'EUROPA-CONAMARA-CHAOS' },
       });
+
+      // Parking orbit assumption authorization option (Stage 10 / Surface prerequisite)
+      // Authoritative fail-closed stage/phase hierarchy (Finding-663-01)
+      const isEligibleStage =
+        snapshot?.campaignStageId === 'EUROPA_RECONNAISSANCE' ||
+        snapshot?.campaignStageId === 'SURFACE_MISSION_PREPARATION' ||
+        snapshot?.campaignStageId === 'LANDER_DEPLOYMENT';
+
+      const isEligiblePhase =
+        snapshot?.navigationPhase === 'EUROPA_RECONNAISSANCE' ||
+        snapshot?.navigationPhase === 'SURFACE_OPERATIONS';
+
+      const isEligiblePhaseOrStage = snapshot?.campaignStageId
+        ? isEligibleStage
+        : snapshot?.navigationPhase
+          ? isEligiblePhase
+          : false;
+
+      const isAlreadyAuthorized = snapshot?.parkingOrbitPrerequisiteMet === true;
+
+      if (isEligiblePhaseOrStage && !isAlreadyAuthorized) {
+        const authReq: DecisionResourceRequirements = {
+          requiredSubsystems: ['GNC'],
+          requiresActiveCommWindow: false,
+        };
+        const authRisk = this.riskEngine.evaluateRisk(authReq, snapshot, currentMET);
+
+        options.push({
+          id: `opt-authorize-parking-orbit-${currentMET}`,
+          category: 'DEPLOY_LANDER',
+          title: 'Authorize Europa Parking-Orbit Assumption (100 km Circular)',
+          description:
+            'Formally acknowledge the 100 km circular Europa parking-orbit operational staging prerequisite to clear lander deployment and descent.',
+          evidenceReferences: [],
+          prerequisites: ['EXP-V-OBJ-01'], // Requires completion of Europa Reconnaissance (Stage 9)
+          resourceRequirements: authReq,
+          riskAssessment: authRisk,
+          commandTypeToDispatch: 'AUTHORIZE_EUROPA_PARKING_ORBIT',
+          commandPayload: { altitudeMetres: 100_000 },
+        });
+      }
     }
 
     // 6. ABORT_OR_SUSPEND

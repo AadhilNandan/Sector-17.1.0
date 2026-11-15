@@ -236,6 +236,19 @@ export class FlightComputer {
       { allowInSafeMode: false }
     );
 
+    // 5b. AUTHORIZE_EUROPA_PARKING_ORBIT
+    this.commandExecutor.registerHandler(
+      'AUTHORIZE_EUROPA_PARKING_ORBIT',
+      async (payload: any, context) => {
+        return {
+          status: 'PARKING_ORBIT_AUTHORIZED',
+          altitudeMetres: payload?.altitudeMetres ?? 100_000,
+          currentMET: context.currentMETSeconds,
+        };
+      },
+      { allowInSafeMode: false, targetSubsystem: 'GNC' }
+    );
+
     // 6. TRANSITION_FLIGHT_STATE
     this.commandExecutor.registerHandler(
       'TRANSITION_FLIGHT_STATE',

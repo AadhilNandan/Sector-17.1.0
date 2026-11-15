@@ -30,6 +30,7 @@ export interface DecisionExecutorDependencies {
   subsystemManager?: SubsystemManager;
   scienceManager?: ScienceProcessingManager;
   commManager?: CommunicationManager;
+  navManager?: any;
   validator: DecisionValidator;
   authorizationEngine: DecisionAuthorizationEngine;
   consequenceEngine: MissionConsequenceEngine;
@@ -349,6 +350,22 @@ export class DecisionExecutor {
           }
 
           case 'DEPLOY_LANDER': {
+            if (record.option.commandTypeToDispatch === 'AUTHORIZE_EUROPA_PARKING_ORBIT') {
+              if (this.deps.navManager && typeof this.deps.navManager.authorizeParkingOrbitAssumption === 'function') {
+                this.deps.navManager.authorizeParkingOrbitAssumption(currentMET);
+              }
+              consequences.push(
+                this.deps.consequenceEngine.recordConsequence(
+                  'SUBSYSTEM_STATE_CHANGE',
+                  '100 km Europa circular parking-orbit staging assumption authorized.',
+                  'subsys-gnc',
+                  'PARKING_ORBIT_AUTHORIZED',
+                  currentMET
+                )
+              );
+              break;
+            }
+
             const subsystemManager = this.deps.subsystemManager ?? this.deps.flightComputer?.getSubsystemManager();
             if (subsystemManager) {
               const landerSub = subsystemManager.getSubsystem('LANDER_ROVER');

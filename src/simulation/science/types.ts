@@ -71,9 +71,9 @@ export interface MaspexRawPayload {
   checksum?: number;
 }
 
-export interface Level0Product<T = ReasonRawPayload | MaspexRawPayload> {
+export interface Level0Product<T = ReasonRawPayload | MaspexRawPayload | Record<string, unknown>> {
   id: string;
-  instrument: InstrumentType;
+  instrument: InstrumentType | string;
   packetId: string;
   category: DataCategory;
   acquisitionMET: number;

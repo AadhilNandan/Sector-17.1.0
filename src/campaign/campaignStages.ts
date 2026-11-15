@@ -399,9 +399,34 @@ export const CAMPAIGN_STAGE_CONFIGS: Record<CampaignStageId, CampaignStageConfig
           };
         },
       },
+      {
+        id: 'req-parking-orbit-auth',
+        title: 'Europa Parking-Orbit Prerequisite Authorized',
+        description: 'Explicit operational acknowledgment of 100 km circular parking orbit staging assumption.',
+        type: 'CUSTOM',
+        isMandatory: true,
+        evaluator: (ctx) => {
+          const authorized =
+            ctx.snapshot?.navigation?.lander.parkingOrbitPrerequisiteMet === true ||
+            ctx.snapshot?.surface?.parkingOrbitPrerequisiteMet === true ||
+            ctx.processedEventTypes.has('PARKING_ORBIT_ASSUMPTION_AUTHORIZED') ||
+            ctx.processedEventIds.has('PARKING_ORBIT_ASSUMPTION_AUTHORIZED') ||
+            (ctx.snapshot?.decisionHistory.some(
+              (h) =>
+                (h.status === 'APPROVED' || h.status === 'EXECUTED') &&
+                (h.option.id.includes('parking-orbit') || h.decisionId.includes('parking-orbit'))
+            ) ?? false);
+          return {
+            satisfied: authorized,
+            reason: !authorized
+              ? 'Europa 100 km circular parking-orbit prerequisite unacknowledged'
+              : undefined,
+          };
+        },
+      },
     ],
     requiredObjectiveIds: [],
-    relevantEventTypes: ['LANDING_SITE_SELECTED'],
+    relevantEventTypes: ['LANDING_SITE_SELECTED', 'PARKING_ORBIT_ASSUMPTION_AUTHORIZED'],
   },
 
   LANDER_DEPLOYMENT: {
@@ -475,6 +500,9 @@ export const CAMPAIGN_STAGE_CONFIGS: Record<CampaignStageId, CampaignStageConfig
           const done =
             ctx.processedEventTypes.has('SURFACE_SAMPLING_COMPLETE') ||
             ctx.processedEventIds.has('SURFACE_SAMPLING_COMPLETE') ||
+            ctx.processedEventTypes.has('SURFACE_OBSERVATION_ACQUIRED') ||
+            ctx.processedEventIds.has('SURFACE_OBSERVATION_ACQUIRED') ||
+            ((ctx.snapshot?.surface?.rover.observations.length ?? 0) >= 1) ||
             ctx.processedEventTypes.has('ROVER_DEPLOYMENT_COMPLETE') ||
             ctx.processedEventIds.has('ROVER_DEPLOYMENT_COMPLETE');
           return {
@@ -485,7 +513,12 @@ export const CAMPAIGN_STAGE_CONFIGS: Record<CampaignStageId, CampaignStageConfig
       },
     ],
     requiredObjectiveIds: [],
-    relevantEventTypes: ['SURFACE_SAMPLING_COMPLETE', 'ROVER_DEPLOYMENT_COMPLETE'],
+    relevantEventTypes: [
+      'SURFACE_SAMPLING_COMPLETE',
+      'ROVER_DEPLOYMENT_COMPLETE',
+      'SURFACE_OBSERVATION_ACQUIRED',
+      'SURFACE_TRAVERSE_COMPLETED',
+    ],
   },
 
   ANOMALY_INVESTIGATION: {

@@ -233,6 +233,35 @@ describe('Phase 6.3 Mission Decision Interface Integration', () => {
       expect(screen.getByText('FICTIONAL SCENARIO CONSTRUCT:')).toBeDefined();
       expect(screen.getByText(/This evidence originates from a narrative relic scenario/i)).toBeDefined();
     });
+
+    it('renders VERIFIED SIMULATION badge for verified science products and never labels synthetic data as VERIFIED PHYSICAL (FINDING-663-02)', () => {
+      const evidence: DecisionEvidenceItem[] = [
+        {
+          id: 'evi-reason-radar-profile',
+          sourceType: 'SCIENCE_PRODUCT',
+          sourceId: 'l2-reason-survey-01',
+          timestampMET: 1000,
+          confidenceScore: 0.98,
+          summary: 'Range-compressed subsurface radar sounding profile',
+          provenance: 'VERIFIED',
+          isFictionalConstruct: false,
+        },
+      ];
+
+      render(
+        <DecisionEvidencePanel
+          evidenceList={evidence}
+          title="Synthetic Reconnaissance Radar Evidence"
+        />
+      );
+
+      // Verify VERIFIED SIMULATION badge exists
+      expect(screen.getByText('VERIFIED SIMULATION')).toBeDefined();
+
+      // Verify it is NEVER presented as VERIFIED PHYSICAL
+      expect(screen.queryByText('VERIFIED PHYSICAL')).toBeNull();
+      expect(screen.queryByText(/PHYSICAL/i)).toBeNull();
+    });
   });
 
   /* -------------------------------------------------------------------------- */

@@ -51,6 +51,15 @@ import type {
   ManeuverValidationReport,
 } from '../simulation/navigation/types';
 import type { NavigationManager } from '../simulation/navigation/navigationManager';
+import type {
+  SurfaceMissionSnapshot,
+  SurfaceSerializedState,
+  SurfaceInstrumentId,
+  RoverOperatingMode,
+  TraverseExecutionResult,
+  ScienceAcquisitionResult,
+  SurfaceMissionManager,
+} from '../simulation/surface';
 
 /**
  * Runtime lifecycle states governing the simulation execution orchestrator.
@@ -149,6 +158,7 @@ export interface SimulationSnapshot {
   readonly recentEvents: readonly EventExecutionResult[];
   readonly campaign?: Readonly<CampaignSnapshot>;
   readonly navigation?: Readonly<NavigationSnapshot>;
+  readonly surface?: Readonly<SurfaceMissionSnapshot>;
   readonly error?: string;
 }
 
@@ -234,6 +244,7 @@ export interface AuthoritativeRuntimeSnapshot {
     readonly executionHistory: readonly EventExecutionResult[];
   };
   readonly navigation?: NavigationSerializedState;
+  readonly surface?: SurfaceSerializedState;
 }
 
 /**
@@ -260,9 +271,15 @@ export interface RuntimeCommandInterface {
   getMissionEvents(limit?: number): readonly EventExecutionResult[];
   getCampaignManager(): CampaignManager;
   getNavigationManager(): NavigationManager;
+  getSurfaceMissionManager(): SurfaceMissionManager;
   validateNavigationManeuver(maneuverId: string): ManeuverValidationReport;
   executeNavigationManeuver(maneuverId: string): Promise<ManeuverExecutionResult>;
   triggerReconnaissanceScan(): { success: boolean; bytesGenerated: number; reason?: string };
+  deploySurfaceRover(): { success: boolean; message: string };
+  executeRoverTraverse(targetX: number, targetY: number): TraverseExecutionResult;
+  executeSurfaceScience(instrumentId: SurfaceInstrumentId): ScienceAcquisitionResult;
+  transmitSurfaceDataToRelay(): { success: boolean; bytesUploaded: number; message: string };
+  setRoverOperatingMode(mode: RoverOperatingMode): void;
   exportSaveSnapshot(): AuthoritativeRuntimeSnapshot;
   restoreSaveSnapshot(snapshot: AuthoritativeRuntimeSnapshot): void;
 }

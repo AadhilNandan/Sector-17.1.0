@@ -121,6 +121,72 @@ export class OnboardStorage {
   }
 
   /**
+   * Transactionally stores a batch of data packets into onboard storage.
+   * If all packets are valid and capacity suffices, all are committed.
+   * If any packet fails, all previously inserted packets from this batch are rolled back.
+   *
+   * @param packets Array of packets to store
+   * @returns Array of successfully stored packets
+   * @throws CapacityExceededError if total batch exceeds available storage
+   * @throws Error on duplicate ID or invalid packet format
+   */
+  public storeDataBatch<T = unknown>(packets: readonly Omit<StoragePacket<T>, 'state'>[]): StoragePacket<T>[] {
+    if (!packets || !Array.isArray(packets)) {
+      throw new TypeError('OnboardStorage.storeDataBatch: packets must be an array.');
+    }
+    if (packets.length === 0) {
+      return [];
+    }
+
+    // 1. Pre-validate total capacity for entire batch
+    const totalBatchBytes = packets.reduce((acc, p) => acc + (p?.sizeBytes ?? 0), 0);
+    const available = this.getAvailableStorageBytes();
+    if (totalBatchBytes > available) {
+      throw new CapacityExceededError(
+        `OnboardStorage.storeDataBatch: Batch size (${totalBatchBytes} bytes) exceeds available storage (${available} bytes, capacity: ${this.totalCapacityBytes} bytes).`
+      );
+    }
+
+    // 2. Pre-validate each packet for uniqueness within batch and against existing storage
+    const stagedIds = new Set<string>();
+    for (const p of packets) {
+      if (!p || typeof p !== 'object') {
+        throw new TypeError('OnboardStorage.storeDataBatch: Packet must be an object.');
+      }
+      if (!p.id || typeof p.id !== 'string' || p.id.trim().length === 0) {
+        throw new TypeError('OnboardStorage.storeDataBatch: Packet ID must be a non-empty string.');
+      }
+      const id = p.id.trim();
+      if (this.packets.has(id)) {
+        throw new Error(`OnboardStorage.storeData: Duplicate packet ID '${id}'. An identical packet is already stored.`);
+      }
+      if (stagedIds.has(id)) {
+        throw new Error(`OnboardStorage.storeDataBatch: Duplicate packet ID '${id}' detected within the incoming batch.`);
+      }
+      stagedIds.add(id);
+    }
+
+    // 3. Sequential insertion with compensating rollback on any error
+    const insertedIds: string[] = [];
+    const storedList: StoragePacket<T>[] = [];
+
+    try {
+      for (const p of packets) {
+        const stored = this.storeData<T>(p);
+        storedList.push(stored);
+        insertedIds.push(stored.id);
+      }
+      return storedList;
+    } catch (err) {
+      // Compensating rollback: delete all packets inserted during this batch attempt
+      for (const id of insertedIds) {
+        this.packets.delete(id);
+      }
+      throw err;
+    }
+  }
+
+  /**
    * Retrieves a stored packet by ID.
    */
   public getPacket(id: string): StoragePacket | undefined {

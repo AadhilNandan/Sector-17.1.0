@@ -16,10 +16,17 @@ import { calculateOneWayLightTime } from '../simulation/communications/signalPro
 import { ASTRONOMICAL_UNIT_METRES } from '../simulation/constants';
 import { CampaignManager } from '../campaign/campaignManager';
 import { NavigationManager } from '../simulation/navigation/navigationManager';
+import { SurfaceMissionManager } from '../simulation/surface/surfaceMissionManager';
 import type {
   ManeuverExecutionResult,
   ManeuverValidationReport,
 } from '../simulation/navigation/types';
+import type {
+  SurfaceInstrumentId,
+  RoverOperatingMode,
+  TraverseExecutionResult,
+  ScienceAcquisitionResult,
+} from '../simulation/surface';
 import type { PropulsionSubsystem } from '../simulation/flightSoftware/subsystemManager';
 import type { FlightComputerStepReport } from '../simulation/flightSoftware/types';
 import type {
@@ -62,6 +69,7 @@ export class SimulationRuntime implements RuntimeCommandInterface {
   private eventEngine: MissionEventEngine;
   private campaignManager!: CampaignManager;
   private navManager: NavigationManager;
+  private surfaceManager: SurfaceMissionManager;
 
   private propellantCapacityKg: number;
   private powerConfig: PowerBudgetInput;
@@ -163,6 +171,7 @@ export class SimulationRuntime implements RuntimeCommandInterface {
       initialStageId: 'CAMPAIGN_INTRO',
     });
     this.campaignManager.attachRuntime(this);
+    this.decisionManager.attachCampaignManager(this.campaignManager);
 
     // Initialize Navigation & Astrodynamics Manager
     this.navManager = new NavigationManager();
@@ -170,6 +179,15 @@ export class SimulationRuntime implements RuntimeCommandInterface {
     this.navManager.attachEventEngine(this.eventEngine);
     this.navManager.attachScienceManager(this.scienceManager);
     this.navManager.attachCommunicationManager(this.commManager);
+    this.decisionManager.attachNavigationManager(this.navManager);
+
+    // Initialize Surface Mission & Rover Manager
+    this.surfaceManager = new SurfaceMissionManager();
+    this.surfaceManager.attachFlightComputer(this.flightComputer);
+    this.surfaceManager.attachEventEngine(this.eventEngine);
+    this.surfaceManager.attachScienceManager(this.scienceManager);
+    this.surfaceManager.attachCommunicationManager(this.commManager);
+    this.surfaceManager.attachNavigationManager(this.navManager);
 
     // 3. Initial snapshot generation and registration (Fix C-02)
     try {
@@ -336,7 +354,10 @@ export class SimulationRuntime implements RuntimeCommandInterface {
       // 3. Advance navigation and relative trajectory engine
       this.navManager.step(durationSeconds, currentMET);
 
-      // 4. Clear any previous non-fatal step errors
+      // 4. Advance surface mission and rover dynamics
+      this.surfaceManager.step(durationSeconds, currentMET);
+
+      // 5. Clear any previous non-fatal step errors
       this.lastError = undefined;
 
       // 5. Update snapshot and notify React subscribers
@@ -484,6 +505,9 @@ export class SimulationRuntime implements RuntimeCommandInterface {
       storageUsedBytes: storageState.usedStorageBytes,
       isCommWindowActive: visibleStations.length > 0,
       currentRoundTripLightTimeSeconds: oneWayLightTimeSeconds * 2,
+      parkingOrbitPrerequisiteMet: this.navManager?.isParkingOrbitPrerequisiteAuthorized?.() ?? false,
+      navigationPhase: this.navManager?.getCurrentPhase?.(),
+      campaignStageId: this.campaignManager?.getCurrentStageId?.(),
     });
 
     // 8. Mission Objectives & Decisions
@@ -571,6 +595,7 @@ export class SimulationRuntime implements RuntimeCommandInterface {
       recentEvents,
       campaign: this.campaignManager?.getSnapshot(),
       navigation: this.navManager?.getSnapshot(),
+      surface: this.surfaceManager?.getSnapshot(),
       error: this.lastError,
     };
   }
@@ -774,6 +799,7 @@ export class SimulationRuntime implements RuntimeCommandInterface {
         executionHistory: this.eventEngine.getExecutionHistory(),
       },
       navigation: this.navManager.exportState(),
+      surface: this.surfaceManager.exportState(),
     };
   }
 
@@ -838,7 +864,12 @@ export class SimulationRuntime implements RuntimeCommandInterface {
       this.navManager.restoreState(snapshot.navigation);
     }
 
-    // 8. Refresh current snapshot and notify listeners
+    // 8. Restore Surface Mission State (backward-compatible)
+    if (snapshot.surface) {
+      this.surfaceManager.restoreState(snapshot.surface);
+    }
+
+    // 9. Refresh current snapshot and notify listeners
     this.updateSnapshot();
   }
 
@@ -864,7 +895,61 @@ export class SimulationRuntime implements RuntimeCommandInterface {
   public triggerReconnaissanceScan(): { success: boolean; bytesGenerated: number; reason?: string } {
     const currentMET = this.flightComputer.getCurrentMETSeconds();
     const result = this.navManager.triggerReconnaissanceScan(currentMET);
+    if (result.success && result.level0Product) {
+      const pipelineRes = this.scienceManager.processCompletePipeline(result.level0Product.id, currentMET);
+      if (pipelineRes.level2Product) {
+        this.decisionManager.ingestScienceProduct(pipelineRes.level2Product, currentMET);
+      }
+      if (pipelineRes.anomalyReport) {
+        this.decisionManager.ingestAnomalyReport(pipelineRes.anomalyReport, currentMET);
+      }
+    }
+    this.updateSnapshot();
+    return {
+      success: result.success,
+      bytesGenerated: result.bytesGenerated,
+      reason: result.reason,
+    };
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* Surface Mission & Micro-Rover Command Delegation                           */
+  /* -------------------------------------------------------------------------- */
+
+  public getSurfaceMissionManager(): SurfaceMissionManager {
+    return this.surfaceManager;
+  }
+
+  public deploySurfaceRover(): { success: boolean; message: string } {
+    const currentMET = this.flightComputer.getCurrentMETSeconds();
+    const result = this.surfaceManager.deploySurfaceRover(currentMET);
     this.updateSnapshot();
     return result;
+  }
+
+  public executeRoverTraverse(targetX: number, targetY: number): TraverseExecutionResult {
+    const currentMET = this.flightComputer.getCurrentMETSeconds();
+    const result = this.surfaceManager.executeTraverse(targetX, targetY, currentMET);
+    this.updateSnapshot();
+    return result;
+  }
+
+  public executeSurfaceScience(instrumentId: SurfaceInstrumentId): ScienceAcquisitionResult {
+    const currentMET = this.flightComputer.getCurrentMETSeconds();
+    const result = this.surfaceManager.executeScience(instrumentId, currentMET);
+    this.updateSnapshot();
+    return result;
+  }
+
+  public transmitSurfaceDataToRelay(): { success: boolean; bytesUploaded: number; message: string } {
+    const currentMET = this.flightComputer.getCurrentMETSeconds();
+    const result = this.surfaceManager.transmitDataToRelay(currentMET);
+    this.updateSnapshot();
+    return result;
+  }
+
+  public setRoverOperatingMode(mode: RoverOperatingMode): void {
+    this.surfaceManager.setOperatingMode(mode);
+    this.updateSnapshot();
   }
 }

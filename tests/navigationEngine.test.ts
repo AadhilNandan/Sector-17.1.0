@@ -374,7 +374,18 @@ describe('Navigation Astrodynamics & Physics Engine', () => {
         terrainHazardFactor: 0.18, // Smooth plain
       });
 
-      const { updatedState, profile } = simulatePoweredDescent(deployed, 105_003_600);
+      // Strict enforcement of parking orbit prerequisite (CRIT-01)
+      expect(() => simulatePoweredDescent(deployed, 105_003_600)).toThrow(
+        /parking-orbit prerequisite not authorized/
+      );
+
+      // Explicitly authorize prerequisite
+      const authorizedDeployed = {
+        ...deployed,
+        parkingOrbitPrerequisiteMet: true,
+      };
+
+      const { updatedState, profile } = simulatePoweredDescent(authorizedDeployed, 105_003_600);
 
       expect(updatedState.flightState).toBe('TOUCHDOWN');
       expect(profile.isTouchdownSafe).toBe(true);
@@ -391,6 +402,7 @@ describe('Navigation Astrodynamics & Physics Engine', () => {
         ...stowed,
         propellantRemainingKg: 150.0, // Needs ~380 kg
         totalMassKg: LANDER_DRY_MASS_KG + 150.0,
+        parkingOrbitPrerequisiteMet: true,
       };
       const deployed = deployLanderAsset(starvedLander, { deploymentMET: 105_000_000 });
 
@@ -404,10 +416,13 @@ describe('Navigation Astrodynamics & Physics Engine', () => {
 
     it('fails near-vacuum descent with CRASHED on severe terrain hazard', () => {
       const stowed = createStowedLanderState();
-      const hazardousDeployed = deployLanderAsset(stowed, {
-        deploymentMET: 105_000_000,
-        terrainHazardFactor: 0.85, // Highly fractured chaos terrain
-      });
+      const hazardousDeployed = {
+        ...deployLanderAsset(stowed, {
+          deploymentMET: 105_000_000,
+          terrainHazardFactor: 0.85, // Highly fractured chaos terrain
+        }),
+        parkingOrbitPrerequisiteMet: true,
+      };
 
       const { updatedState, profile } = simulatePoweredDescent(hazardousDeployed, 105_003_600);
 

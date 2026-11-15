@@ -81,6 +81,11 @@ export class CalibrationEngine {
         );
       }
     } else {
+      if (l0.instrument !== 'REASON' && l0.instrument !== 'MASPEX') {
+        throw new MissingCalibrationProfileError(
+          `calibrateLevel0: No active calibration profile registered for surface/external instrument '${l0.instrument}'.`
+        );
+      }
       profile = this.instrumentRegistry.getActiveProfile(l0.instrument);
       if (!profile) {
         throw new MissingCalibrationProfileError(

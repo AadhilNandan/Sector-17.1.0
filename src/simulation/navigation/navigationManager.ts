@@ -57,6 +57,49 @@ import type { PropulsionSubsystem } from '../flightSoftware/subsystemManager';
 import type { MissionEventEngine } from '../operations/missionEventEngine';
 import type { ScienceProcessingManager } from '../science/scienceProcessingManager';
 import type { CommunicationManager } from '../communications/communicationManager';
+import type { Level0Product, ReasonRawPayload } from '../science/types';
+
+/**
+ * Generates synthetic Level 0 radar sounding data for Europa reconnaissance.
+ *
+ * RADAR SIGNAL MODEL SPECIFICATION (Task 5 / Scientific Review):
+ * The `echoSamples` array represents a detected range-compressed envelope power profile
+ * (video sounding magnitude / envelope power), NOT an uncompressed RF time-domain carrier oscillation.
+ * - Center frequency: 9 MHz (HF sounding band for deep ice penetration).
+ * - Chirp pulse bandwidth: 1 MHz, providing a compressed pulse time resolution tau ~ 1/B = 1 microsecond.
+ * - Range-time bin sampling interval: dt = 1 microsecond per envelope bin.
+ * - One-way range resolution in cold pure ice (eps_r = 3.15, v ~ 168.9 m/us): delta_R = (v * dt) / 2 ~ 84.5 m.
+ * - This abstract radar profile models detected echo amplitudes across two-way travel time bins,
+ *   rather than direct continuous RF carrier digitization (which at 9 MHz would require >= 18 MS/s for Nyquist).
+ */
+function generateSyntheticReasonPayload(acquisitionMET: number): ReasonRawPayload {
+  const dt = 1e-6; // 1 microsecond sampling interval (range-compressed envelope bin width)
+  const totalSamples = 300;
+  const echoSamples = new Array(totalSamples).fill(0.01); // 0.01 baseline noise floor
+
+  // Surface echo peak at range bin index 20 (two-way time 20 microseconds)
+  echoSamples[19] = 0.45;
+  echoSamples[20] = 0.95;
+  echoSamples[21] = 0.40;
+
+  // Subsurface basal reflector at range bin index 196 (two-way time 196 microseconds -> ~14.8 km depth in pure ice Ih)
+  echoSamples[195] = 0.35;
+  echoSamples[196] = 0.75;
+  echoSamples[197] = 0.30;
+
+  return {
+    centerFrequencyHz: 9e6,
+    samplingIntervalSeconds: dt,
+    pulseBandwidthHz: 1e6,
+    transmitPowerWatts: 10.0,
+    echoSamples,
+    transmitTimeMET: acquisitionMET,
+    receiveTimeMET: acquisitionMET + 0.0003,
+    sampleCount: totalSamples,
+    chirpDurationSeconds: 10e-6,
+    antennaGainDb: 6.0,
+  };
+}
 
 export class NavigationManager {
   private currentPhase: NavigationPhase = 'PRE_LAUNCH';
@@ -70,6 +113,8 @@ export class NavigationManager {
   private executedManeuvers: ManeuverExecutionResult[] = [];
   private totalDeltaVExpendedMps: number = 0;
   private totalPropellantBurnedKg: number = 0;
+  private reconScanSequence: number = 0;
+  private eventCounter: number = 0;
   private lastValidationReport?: ManeuverValidationReport;
 
   // External Connected Systems
@@ -133,6 +178,8 @@ export class NavigationManager {
       lastValidationReport: this.lastValidationReport,
       totalDeltaVExpendedMps: this.totalDeltaVExpendedMps,
       totalPropellantBurnedKg: this.totalPropellantBurnedKg,
+      reconScanSequence: this.reconScanSequence,
+      eventCounter: this.eventCounter,
     };
   }
 
@@ -233,6 +280,10 @@ export class NavigationManager {
       if (!isLanderReady) {
         status = 'FAIL';
         reasons.push(`Lander must be DEPLOYED before initiating powered descent (current: ${this.lander.flightState}).`);
+      }
+      if (this.lander.parkingOrbitPrerequisiteMet !== true) {
+        status = 'FAIL';
+        reasons.push('100 km Europa parking-orbit prerequisite not authorized.');
       }
       if (this.lander.propellantRemainingKg < 380) {
         status = 'FAIL';
@@ -492,6 +543,7 @@ export class NavigationManager {
   public triggerReconnaissanceScan(currentMET: number): {
     success: boolean;
     bytesGenerated: number;
+    level0Product?: Level0Product<ReasonRawPayload>;
     reason?: string;
   } {
     // Only valid when in Europa reconnaissance phase or observation window
@@ -512,12 +564,15 @@ export class NavigationManager {
     };
 
     const bytesGenerated = 125_000_000; // 125 MB high-res radar sounding dataset
+    this.reconScanSequence += 1;
+    const packetId = `pkt-recon-${currentMET}-${this.reconScanSequence}`;
+    const level0Id = `l0-recon-radar-${currentMET}-${this.reconScanSequence}`;
 
     // Ingest into SSDR storage if comm manager attached
     if (this.commManager) {
       const storage = this.commManager.getStorage();
       storage.storeData({
-        id: `pkt-recon-${currentMET}`,
+        id: packetId,
         category: 'science',
         sizeBytes: bytesGenerated,
         priority: 1, // High priority
@@ -525,21 +580,24 @@ export class NavigationManager {
       });
     }
 
+    let level0Product: Level0Product<ReasonRawPayload> | undefined;
+
     // Ingest into Science Data Registry if science manager attached
     if (this.scienceManager) {
       const registry = this.scienceManager.getDataRegistry();
-      registry.registerLevel0({
-        id: `l0-recon-radar-${currentMET}`,
+      const rawPayload = generateSyntheticReasonPayload(currentMET);
+      level0Product = registry.registerLevel0({
+        id: level0Id,
         instrument: 'REASON',
-        packetId: `pkt-recon-${currentMET}`,
+        packetId: packetId,
         category: 'science',
         acquisitionMET: currentMET,
         ingestionMET: currentMET,
         status: 'VALIDATED',
         sizeBytes: bytesGenerated,
-        rawPayload: { samples: [1, 2, 3] } as any,
+        rawPayload,
         checksumValid: true,
-      });
+      }) as Level0Product<ReasonRawPayload>;
     }
 
     this.emitEvent('RECONNAISSANCE_DATA_ACQUIRED', currentMET, {
@@ -551,7 +609,45 @@ export class NavigationManager {
     return {
       success: true,
       bytesGenerated,
+      level0Product,
       reason: 'Europa sounding radar survey dataset acquired and stored in SSDR memory.',
+    };
+  }
+
+  /**
+   * Queries whether the 100 km circular Europa parking-orbit assumption is authorized.
+   * Single authoritative source of truth for both orbital descent and surface deployment.
+   */
+  public isParkingOrbitPrerequisiteAuthorized(): boolean {
+    return this.lander.parkingOrbitPrerequisiteMet === true;
+  }
+
+  /**
+   * Explicitly authorizes the 100 km circular Europa parking-orbit operational assumption.
+   * Required before powered descent can be executed.
+   * Emits exactly one PARKING_ORBIT_ASSUMPTION_AUTHORIZED event upon first authorization.
+   */
+  public authorizeParkingOrbitAssumption(currentMET: number): { success: boolean; message: string } {
+    if (this.lander.parkingOrbitPrerequisiteMet === true) {
+      return {
+        success: true,
+        message: 'Europa parking-orbit prerequisite is already authorized.',
+      };
+    }
+
+    this.lander = {
+      ...this.lander,
+      parkingOrbitPrerequisiteMet: true,
+    };
+
+    this.emitEvent('PARKING_ORBIT_ASSUMPTION_AUTHORIZED', currentMET, {
+      prerequisite: '100 km circular Europa parking orbit assumption acknowledged',
+      altitudeMetres: 100_000,
+    });
+
+    return {
+      success: true,
+      message: 'Europa parking-orbit prerequisite authorized. Lander powered descent unlocked.',
     };
   }
 
@@ -589,6 +685,8 @@ export class NavigationManager {
       executedManeuvers: this.executedManeuvers.map((e) => ({ ...e })),
       totalDeltaVExpendedMps: this.totalDeltaVExpendedMps,
       totalPropellantBurnedKg: this.totalPropellantBurnedKg,
+      reconScanSequence: this.reconScanSequence,
+      eventCounter: this.eventCounter,
     };
   }
 
@@ -600,11 +698,18 @@ export class NavigationManager {
     this.heliocentricTrajectory = state.heliocentricTrajectory ?? this.heliocentricTrajectory;
     this.jupiterCapture = state.jupiterCapture ?? this.jupiterCapture;
     this.europaFlyby = state.europaFlyby ?? this.europaFlyby;
-    this.lander = state.lander ?? this.lander;
+    if (state.lander) {
+      this.lander = {
+        ...state.lander,
+        parkingOrbitPrerequisiteMet: state.lander.parkingOrbitPrerequisiteMet === true,
+      };
+    }
     this.plannedManeuvers = state.plannedManeuvers ? state.plannedManeuvers.map((m) => ({ ...m })) : this.plannedManeuvers;
     this.executedManeuvers = state.executedManeuvers ? state.executedManeuvers.map((e) => ({ ...e })) : [];
     this.totalDeltaVExpendedMps = state.totalDeltaVExpendedMps ?? 0;
     this.totalPropellantBurnedKg = state.totalPropellantBurnedKg ?? 0;
+    this.reconScanSequence = state.reconScanSequence ?? 0;
+    this.eventCounter = state.eventCounter ?? 0;
   }
 
   /* -------------------------------------------------------------------------- */
@@ -666,8 +771,9 @@ export class NavigationManager {
 
   private emitEvent(type: string, metSeconds: number, payload: Record<string, unknown>): void {
     if (this.eventEngine) {
+      this.eventCounter += 1;
       this.eventEngine.emitImmediateEvent({
-        id: `evt-nav-${type.toLowerCase()}-${metSeconds}`,
+        id: `evt-nav-${type.toLowerCase()}-${metSeconds}-${this.eventCounter}`,
         type,
         scheduledTimeSeconds: metSeconds,
         priority: 1,

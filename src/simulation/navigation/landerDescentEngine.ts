@@ -68,6 +68,9 @@ export function createStowedLanderState(): LanderState {
     terrainHazardFactor: 0.22, // Low-hazard smooth cryo-plain
     descentDeltaVExpendedMps: 0,
     remainingDeltaVCapacityMps: maxDeltaV,
+    parkingOrbitPrerequisiteMet: false,
+    parkingOrbitAssumptionNotice:
+      'MISSION PREREQUISITE (SIMPLIFIED): Powered descent begins from an assumed 100 km circular Europa parking orbit. Direct atmospheric capture is physically impossible in Europa near-vacuum, and AETHON hyperbolic flyby excess velocity (~4.4 km/s) requires external staging or dedicated insertion.',
   };
 }
 
@@ -118,6 +121,12 @@ export function simulatePoweredDescent(
 } {
   if (landerState.flightState !== 'DEPLOYED' && landerState.flightState !== 'DEORBITING') {
     throw new Error(`Cannot initiate powered descent: lander is in state ${landerState.flightState}`);
+  }
+
+  if (landerState.parkingOrbitPrerequisiteMet !== true) {
+    throw new Error(
+      'Cannot initiate powered descent: 100 km Europa parking-orbit prerequisite not authorized. AETHON carrier flyby velocity (~4.4 km/s) requires circular parking orbit staging.'
+    );
   }
 
   const reasons: string[] = [];

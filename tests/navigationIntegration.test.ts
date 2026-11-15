@@ -145,7 +145,38 @@ describe('Navigation & Simulation Runtime Integration', () => {
     const eventsDeploy = runtime.getMissionEvents();
     expect(eventsDeploy.some((e) => e.eventType === 'LANDER_DEPLOYMENT_COMPLETE')).toBe(true);
 
-    // 2. Execute Powered Descent
+    // 2. Attempt Powered Descent before prerequisite authorization -> rejected!
+    const unauthDescent = await runtime.executeNavigationManeuver('mnv-lander-descent');
+    expect(unauthDescent.success).toBe(false);
+
+    // Authorize Europa parking-orbit operational assumption via formal decision system (CRIT-01 & MAJ-04)
+    const campaign = runtime.getCampaignManager();
+    const sm = campaign.getStateMachine();
+    sm.transitionTo('MISSION_SELECTION', 0);
+    sm.transitionTo('SPACECRAFT_DESIGN', 0);
+    sm.transitionTo('ENGINEERING_VALIDATION', 0);
+    sm.transitionTo('MISSION_READINESS', 0);
+    sm.transitionTo('LAUNCH_AUTHORIZATION', 0);
+    sm.transitionTo('LAUNCH', 0);
+    sm.transitionTo('INTERPLANETARY_CRUISE', 0);
+    sm.transitionTo('JUPITER_ARRIVAL', 0);
+    sm.transitionTo('EUROPA_RECONNAISSANCE', 0);
+
+    runtime.getNavigationManager().restoreState({ currentPhase: 'EUROPA_RECONNAISSANCE' });
+    const scanResult = runtime.triggerReconnaissanceScan();
+    expect(scanResult.success).toBe(true);
+
+    const evalObj = runtime.getDecisionManager().getObjectiveEvaluator().getObjective('EXP-V-OBJ-01');
+    expect(evalObj?.state).toBe('COMPLETED');
+
+    const opt = runtime.getAvailableDecisions().find((o) => o.id.startsWith('opt-authorize-parking-orbit'));
+    expect(opt).toBeDefined();
+    runtime.proposeDecision(opt!.id);
+    runtime.authorizeDecision(opt!.id, true);
+    const authResult = await runtime.executeDecision(opt!.id);
+    expect(authResult.success).toBe(true);
+
+    // Now execute Powered Descent -> nominal touchdown
     const descentResult = await runtime.executeNavigationManeuver('mnv-lander-descent');
     expect(descentResult.success).toBe(true);
 
@@ -202,13 +233,28 @@ describe('Navigation & Simulation Runtime Integration', () => {
     sm.transitionTo('INTERPLANETARY_CRUISE', 70);
     sm.transitionTo('JUPITER_ARRIVAL', 80);
     sm.transitionTo('EUROPA_RECONNAISSANCE', 90);
+    runtime.getNavigationManager().restoreState({ currentPhase: 'EUROPA_RECONNAISSANCE' });
+    // Execute genuine reconnaissance scan during reconnaissance stage
+    const scanRes = runtime.triggerReconnaissanceScan();
+    expect(scanRes.success).toBe(true);
+
     sm.transitionTo('SURFACE_MISSION_PREPARATION', 100);
     sm.transitionTo('LANDER_DEPLOYMENT', 110);
 
     expect(campaign.getCurrentStageId()).toBe('LANDER_DEPLOYMENT');
 
-    // Deploy and land
+    // Deploy lander
     await runtime.executeNavigationManeuver('mnv-lander-deploy');
+
+    // EXP-V-OBJ-01 was completed naturally via reconnaissance scan
+    const evalObj = runtime.getDecisionManager().getObjectiveEvaluator().getObjective('EXP-V-OBJ-01');
+    expect(evalObj?.state).toBe('COMPLETED');
+
+    const opt = runtime.getAvailableDecisions().find((o) => o.id.startsWith('opt-authorize-parking-orbit'));
+    expect(opt).toBeDefined();
+    runtime.proposeDecision(opt!.id);
+    runtime.authorizeDecision(opt!.id, true);
+    await runtime.executeDecision(opt!.id);
     await runtime.executeNavigationManeuver('mnv-lander-descent');
 
     // Touchdown event deterministically advances campaign to SURFACE_OPERATIONS

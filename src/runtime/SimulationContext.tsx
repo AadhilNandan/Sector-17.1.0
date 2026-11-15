@@ -180,3 +180,31 @@ export function useNavigation() {
   };
 }
 
+/**
+ * Convenience hook for Europa surface exploration, micro-rover mobility, and science.
+ */
+export function useSurfaceMission() {
+  const runtime = useSimulationRuntime();
+  const surface = useSimulationSnapshot((s) => s.surface);
+  const navigation = useSimulationSnapshot((s) => s.navigation);
+
+  return {
+    surface,
+    isInitialized: surface?.isInitialized ?? false,
+    landingSite: surface?.landingSite ?? 'Pelagon Chaos',
+    parkingOrbitPrerequisiteMet: surface?.parkingOrbitPrerequisiteMet ?? false,
+    parkingOrbitAssumptionNotice: surface?.parkingOrbitAssumptionNotice,
+    rover: surface?.rover,
+    terrainGrid: surface?.terrainGrid ?? [],
+    objectives: surface?.objectives ?? [],
+    relay: surface?.relay,
+    lastActionStatus: surface?.lastActionStatus,
+    landerFlightState: navigation?.lander?.flightState ?? 'STOWED',
+    deployRover: () => runtime.deploySurfaceRover(),
+    executeTraverse: (x: number, y: number) => runtime.executeRoverTraverse(x, y),
+    executeScience: (instId: any) => runtime.executeSurfaceScience(instId),
+    transmitDataToRelay: () => runtime.transmitSurfaceDataToRelay(),
+    setOperatingMode: (mode: any) => runtime.setRoverOperatingMode(mode),
+  };
+}
+

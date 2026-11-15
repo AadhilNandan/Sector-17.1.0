@@ -42,6 +42,8 @@ export class MissionDecisionManager {
   private commManager?: CommunicationManager;
   private scienceManager?: ScienceProcessingManager;
   private eventEngine?: MissionEventEngine;
+  private navManager?: any;
+  private campaignManager?: any;
 
   constructor() {
     this.evidenceManager = new DecisionEvidenceManager();
@@ -107,6 +109,15 @@ export class MissionDecisionManager {
     this.consequenceEngine.attachEventEngine(engine);
   }
 
+  public attachNavigationManager(navManager: any): void {
+    this.navManager = navManager;
+    this.executor.attachDependencies({ navManager });
+  }
+
+  public attachCampaignManager(campaignManager: any): void {
+    this.campaignManager = campaignManager;
+  }
+
   /* -------------------------------------------------------------------------- */
   /* Evidence & Telemetry Synchronization                                       */
   /* -------------------------------------------------------------------------- */
@@ -115,6 +126,15 @@ export class MissionDecisionManager {
    * Synchronizes live avionics and subsystem telemetry into an engineering snapshot.
    */
   public syncEngineeringSnapshot(currentMET: number): SpacecraftEngineeringSnapshot {
+    const existing = this.evidenceManager.getEngineeringSnapshot();
+    const navPhase = this.navManager?.getCurrentPhase?.() ?? existing?.navigationPhase;
+    const campStage = this.campaignManager?.getCurrentStageId?.() ?? existing?.campaignStageId;
+    const parkingAuth = this.navManager
+      ? typeof this.navManager.isParkingOrbitPrerequisiteAuthorized === 'function'
+        ? this.navManager.isParkingOrbitPrerequisiteAuthorized()
+        : false
+      : existing?.parkingOrbitPrerequisiteMet;
+
     if (!this.flightComputer) {
       const emptySnapshot: SpacecraftEngineeringSnapshot = {
         currentMET,
@@ -122,6 +142,9 @@ export class MissionDecisionManager {
         subsystemStatuses: {} as any,
         activeFaultCount: 0,
         criticalFaultCount: 0,
+        parkingOrbitPrerequisiteMet: parkingAuth,
+        navigationPhase: navPhase,
+        campaignStageId: campStage,
       };
       this.evidenceManager.ingestEngineeringSnapshot(emptySnapshot);
       return emptySnapshot;
@@ -146,8 +169,6 @@ export class MissionDecisionManager {
       isCommWindowActive = visible.length > 0;
     }
 
-    const existing = this.evidenceManager.getEngineeringSnapshot();
-
     let availablePropellantKg: number | undefined = existing?.availablePropellantKg;
     const propSub = subManager.getSubsystem('PROPULSION');
     if (propSub && 'getPropellantRemainingKg' in propSub && typeof (propSub as any).getPropellantRemainingKg === 'function') {
@@ -168,6 +189,9 @@ export class MissionDecisionManager {
       massBudget: existing?.massBudget,
       availablePropellantKg,
       currentRoundTripLightTimeSeconds: existing?.currentRoundTripLightTimeSeconds,
+      parkingOrbitPrerequisiteMet: parkingAuth,
+      navigationPhase: navPhase,
+      campaignStageId: campStage,
     };
 
     this.evidenceManager.ingestEngineeringSnapshot(snapshot);
@@ -175,11 +199,15 @@ export class MissionDecisionManager {
   }
 
   public ingestScienceProduct(product: ScienceProductLevel2, currentMET: number) {
-    return this.evidenceManager.ingestScienceProduct(product, currentMET);
+    const item = this.evidenceManager.ingestScienceProduct(product, currentMET);
+    this.objectiveEvaluator.evaluateAllObjectives(this.evidenceManager, currentMET);
+    return item;
   }
 
   public ingestAnomalyReport(anomaly: ScienceAnomalyReport, currentMET: number) {
-    return this.evidenceManager.ingestAnomalyReport(anomaly, currentMET);
+    const item = this.evidenceManager.ingestAnomalyReport(anomaly, currentMET);
+    this.objectiveEvaluator.evaluateAllObjectives(this.evidenceManager, currentMET);
+    return item;
   }
 
   /* -------------------------------------------------------------------------- */
@@ -208,6 +236,10 @@ export class MissionDecisionManager {
         this.objectiveEvaluator,
         currentMET
       );
+      const activeRecord = this.authorizationEngine.getRecord(opt.id);
+      if (activeRecord) {
+        activeRecord.option.validationResult = opt.validationResult;
+      }
     }
 
     return options;

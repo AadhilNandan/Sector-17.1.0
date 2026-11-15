@@ -143,6 +143,8 @@ export interface LanderState {
   readonly touchdownVerticalVelocityMps?: number;
   readonly touchdownHorizontalVelocityMps?: number;
   readonly failureReason?: string;
+  readonly parkingOrbitPrerequisiteMet?: boolean;
+  readonly parkingOrbitAssumptionNotice?: string;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -210,6 +212,8 @@ export interface NavigationSnapshot {
   readonly lastValidationReport?: ManeuverValidationReport;
   readonly totalDeltaVExpendedMps: number;
   readonly totalPropellantBurnedKg: number;
+  readonly reconScanSequence?: number;
+  readonly eventCounter?: number;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -229,4 +233,6 @@ export interface NavigationSerializedState {
   readonly executedManeuvers: readonly ManeuverExecutionResult[];
   readonly totalDeltaVExpendedMps: number;
   readonly totalPropellantBurnedKg: number;
+  readonly reconScanSequence?: number;
+  readonly eventCounter?: number;
 }
