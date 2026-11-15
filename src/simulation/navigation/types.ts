@@ -154,6 +154,7 @@ export interface LanderState {
 export type ManeuverType =
   | 'TRANS_JOVIAN_INJECTION'
   | 'MIDCOURSE_CORRECTION'
+  | 'JUPITER_APPROACH'
   | 'JUPITER_ORBIT_INSERTION'
   | 'EUROPA_FLYBY_TARGETING'
   | 'LANDER_DEPLOYMENT'

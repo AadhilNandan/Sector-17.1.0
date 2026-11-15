@@ -13,6 +13,8 @@ import { MissionEventEngine } from '../simulation/operations/missionEventEngine'
 import { calculatePowerBudget } from '../simulation/engineering/powerBudget';
 import { calculateThermalEquilibrium } from '../simulation/engineering/thermalModel';
 import { calculateOneWayLightTime } from '../simulation/communications/signalPropagation';
+import type { SpacecraftPointingTarget } from '../simulation/communications/types';
+import type { SpacecraftCommConfig } from '../simulation/communications/communicationManager';
 import { ASTRONOMICAL_UNIT_METRES } from '../simulation/constants';
 import { CampaignManager } from '../campaign/campaignManager';
 import { NavigationManager } from '../simulation/navigation/navigationManager';
@@ -29,12 +31,31 @@ import type {
 } from '../simulation/surface';
 import type { PropulsionSubsystem } from '../simulation/flightSoftware/subsystemManager';
 import type { FlightComputerStepReport } from '../simulation/flightSoftware/types';
+import {
+  getDefaultSpacecraftConfig,
+  calculateSpacecraftMetrics,
+  evaluateSpacecraftConfiguration,
+  getPropulsionSpecs,
+  validatePartNumericalValues,
+  type SpacecraftMetrics,
+} from '../simulation/engineering/spacecraftConfiguration';
+import { AVAILABLE_MISSIONS } from '../data/missionsAndComponents';
+import { CAMPAIGN_STAGES_SEQUENCE } from '../campaign/campaignStages';
+import type {
+  Mission,
+  SpacecraftPart,
+  LaunchVehicle,
+  ComponentCategory,
+  SpacecraftConfig,
+} from '../types/game';
 import type {
   PowerBudgetInput,
   PowerBudgetResult,
   ThermalModelInput,
   ThermalModelResult,
   EventExecutionResult,
+  SpacecraftValidationReport,
+  MissionEvent,
 } from '../simulation/types';
 import type {
   DecisionOption,
@@ -55,6 +76,7 @@ import type {
   DecisionEvaluationReport,
   RuntimeCommandInterface,
   AuthoritativeRuntimeSnapshot,
+  MissionEvaluationReport,
 } from './types';
 
 export class SimulationRuntime implements RuntimeCommandInterface {
@@ -74,6 +96,20 @@ export class SimulationRuntime implements RuntimeCommandInterface {
   private propellantCapacityKg: number;
   private powerConfig: PowerBudgetInput;
   private thermalConfig: ThermalModelInput;
+
+  private selectedMissionId: string = 'europa-survey';
+  private briefingAcknowledged: boolean = false;
+  private spacecraftConfig: SpacecraftConfig = getDefaultSpacecraftConfig();
+  private validationReport?: SpacecraftValidationReport;
+  private isReadinessCertified: boolean = false;
+  private readinessCertifiedAtMET?: number;
+  private acknowledgedWarnings: string[] = [];
+  private isLaunchAuthorized: boolean = false;
+  private launchAuthorizedAtMET?: number;
+  private isExecutingLaunch: boolean = false;
+  private missionEvaluation?: MissionEvaluationReport;
+  private anomalyDecisionChosen?: 'analyze' | 'sample' | 'withdraw';
+  private autoPersistCampaign: boolean = false;
 
   private currentSnapshot: SimulationSnapshot;
   private listeners: Set<() => void> = new Set();
@@ -107,11 +143,12 @@ export class SimulationRuntime implements RuntimeCommandInterface {
       autoGenerateGroundAcks: config.autoGenerateGroundAcks ?? true,
       storageCapacityBytes: config.storageCapacityBytes,
     });
+    this.commManager.attachEventEngine(this.eventEngine);
     this.scienceManager = new ScienceProcessingManager();
     this.decisionManager = new MissionDecisionManager();
 
     this.flightComputer = new FlightComputer({
-      initialState: config.initialState ?? 'ACTIVE',
+      initialState: config.initialState ?? 'INITIALIZED',
       initialPosition: config.initialPosition,
       epochTimestampSeconds: config.epochTimestampSeconds,
     });
@@ -165,13 +202,40 @@ export class SimulationRuntime implements RuntimeCommandInterface {
       ...(config.thermalConfig as any),
     };
 
+    this.autoPersistCampaign = config.autoPersistCampaign ?? false;
+
     // Initialize Campaign Progression Manager
     this.campaignManager = new CampaignManager({
       campaignId: this.campaignId,
+      autoPersist: this.autoPersistCampaign,
       initialStageId: 'CAMPAIGN_INTRO',
     });
     this.campaignManager.attachRuntime(this);
     this.decisionManager.attachCampaignManager(this.campaignManager);
+    this.decisionManager.attachRuntime(this);
+
+    // Attach browser beforeunload save guard if auto-persist is enabled
+    if (this.autoPersistCampaign && typeof window !== 'undefined' && window.addEventListener) {
+      window.addEventListener('beforeunload', () => {
+        try {
+          this.campaignManager?.saveSync();
+        } catch {
+          // Ignore
+        }
+      });
+    }
+
+    // Initial prelaunch flags based on flight state (only if not restored from persistence)
+    if (config.initialState === 'ACTIVE') {
+      // Testing/simulation override: explicitly starting in ACTIVE flight state pre-authorizes flight operations.
+      this.isReadinessCertified = true;
+      this.isLaunchAuthorized = true;
+      this.briefingAcknowledged = true;
+    } else if (!this.isReadinessCertified && !this.isLaunchAuthorized) {
+      // Secure default: all other initializations (INITIALIZED, STANDBY, or omitted) require formal authorization.
+      this.isReadinessCertified = false;
+      this.isLaunchAuthorized = false;
+    }
 
     // Initialize Navigation & Astrodynamics Manager
     this.navManager = new NavigationManager();
@@ -357,10 +421,50 @@ export class SimulationRuntime implements RuntimeCommandInterface {
       // 4. Advance surface mission and rover dynamics
       this.surfaceManager.step(durationSeconds, currentMET);
 
-      // 5. Clear any previous non-fatal step errors
+      // 5. Advance deep-space communication link & DSN propagation
+      const position = this.flightComputer.getPosition();
+      const ecef = this.flightComputer.getResolvedECEFPosition(currentMET);
+      const target: SpacecraftPointingTarget = {
+        subSpacecraftLatitudeDeg: ecef.subSpacecraftLatitudeDeg,
+        subSpacecraftLongitudeDeg: ecef.subSpacecraftLongitudeDeg,
+        distanceMetres: position.distanceMetres,
+      };
+      const spacecraftComm: SpacecraftCommConfig = {
+        transmitPowerWatts: this.spacecraftConfig?.parts?.communication?.powerKw ? this.spacecraftConfig.parts.communication.powerKw * 1000 : 20.0,
+        antennaGainDbi: 46.5,
+      };
+      this.commManager.processStep(durationSeconds, currentMET, target, spacecraftComm);
+
+      // 6. Check for arrived downlink telemetry packets at Earth
+      const arrivedPackets = this.commManager.getTelemetryQueue().updateArrivals(currentMET);
+      if (arrivedPackets.length > 0) {
+        for (const pkt of arrivedPackets) {
+          this.decisionManager.getEvidenceManager().addEvidence({
+            id: `ev-dsn-${pkt.id}`,
+            sourceType: 'COMMUNICATION_STATUS',
+            sourceId: pkt.id,
+            summary: `Confirmed downlink transmission of science telemetry packet ${pkt.id} to Deep Space Network.`,
+            timestampMET: currentMET,
+            confidenceScore: 0.95,
+            provenance: 'VERIFIED',
+            isFictionalConstruct: false,
+            payload: { packetId: pkt.id, sizeBytes: pkt.sizeBytes, category: pkt.category },
+          });
+        }
+        const allTelemetry = this.commManager.getTelemetryQueue().getAllPackets();
+        const scienceTelemetry = allTelemetry.filter((p) => p.category === 'science');
+        if (scienceTelemetry.length > 0 && scienceTelemetry.every((p) => p.status === 'RECEIVED_EARTH')) {
+          this.emitCampaignEvent('DATA_TRANSMISSION_COMPLETE', {
+            packetsReturned: scienceTelemetry.length,
+            totalBytes: scienceTelemetry.reduce((acc, p) => acc + p.sizeBytes, 0),
+          });
+        }
+      }
+
+      // 7. Clear any previous non-fatal step errors
       this.lastError = undefined;
 
-      // 5. Update snapshot and notify React subscribers
+      // 8. Update snapshot and notify React subscribers
       this.updateSnapshot();
 
       return stepReport;
@@ -508,6 +612,8 @@ export class SimulationRuntime implements RuntimeCommandInterface {
       parkingOrbitPrerequisiteMet: this.navManager?.isParkingOrbitPrerequisiteAuthorized?.() ?? false,
       navigationPhase: this.navManager?.getCurrentPhase?.(),
       campaignStageId: this.campaignManager?.getCurrentStageId?.(),
+      readinessCertified: this.isReadinessCertified,
+      engineeringValidationStatus: this.validationReport?.overallStatus,
     });
 
     // 8. Mission Objectives & Decisions
@@ -596,6 +702,15 @@ export class SimulationRuntime implements RuntimeCommandInterface {
       campaign: this.campaignManager?.getSnapshot(),
       navigation: this.navManager?.getSnapshot(),
       surface: this.surfaceManager?.getSnapshot(),
+      spacecraftConfig: this.getSpacecraftConfig(),
+      spacecraftMetrics: this.getSpacecraftMetrics(),
+      validationReport: this.validationReport,
+      isReadinessCertified: this.isReadinessCertified,
+      isLaunchAuthorized: this.isLaunchAuthorized,
+      briefingAcknowledged: this.briefingAcknowledged,
+      selectedMissionId: this.selectedMissionId,
+      selectedMission: this.getSelectedMission(),
+      missionEvaluation: this.missionEvaluation,
       error: this.lastError,
     };
   }
@@ -604,6 +719,411 @@ export class SimulationRuntime implements RuntimeCommandInterface {
   /* Safe React Command Interface                                               */
   /* -------------------------------------------------------------------------- */
 
+  private emitCampaignEvent(type: string, payload: unknown = {}): void {
+    if (!this.campaignManager) return;
+    const bridge = this.campaignManager.getEventBridge();
+    if (!bridge) return;
+    const currentMET = this.flightComputer.getCurrentMETSeconds();
+    const event: MissionEvent = {
+      id: `evt-${type.toLowerCase().replace(/_/g, '-')}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      type,
+      scheduledTimeSeconds: currentMET,
+      payload,
+      priority: 10,
+      sequenceNumber: 1,
+      status: 'EXECUTED',
+      createdAtSeconds: currentMET,
+    };
+    bridge.processEvent(event, currentMET);
+  }
+
+  public getSelectedMission(): Mission {
+    return AVAILABLE_MISSIONS.find((m) => m.id === this.selectedMissionId) || AVAILABLE_MISSIONS[0];
+  }
+
+  public selectMission(missionId: string): { success: boolean; mission: Mission } {
+    const mission = AVAILABLE_MISSIONS.find((m) => m.id === missionId && !m.locked);
+    if (!mission) {
+      throw new Error(`selectMission: Mission '${missionId}' not found or is locked.`);
+    }
+    this.selectedMissionId = mission.id;
+
+    this.emitCampaignEvent('MISSION_SELECTED', { missionId: mission.id });
+
+    this.updateSnapshot();
+    return { success: true, mission };
+  }
+
+  public acknowledgeBriefing(): { success: boolean } {
+    this.briefingAcknowledged = true;
+
+    this.emitCampaignEvent('EVT_BRIEFING_ACKNOWLEDGED');
+
+    this.updateSnapshot();
+    if (this.autoPersistCampaign) {
+      try {
+        this.campaignManager?.saveSync();
+      } catch {
+        // Fallback
+      }
+    }
+    return { success: true };
+  }
+
+  public getSpacecraftConfig(): SpacecraftConfig {
+    return {
+      name: this.spacecraftConfig.name,
+      parts: { ...this.spacecraftConfig.parts },
+      launchVehicle: { ...this.spacecraftConfig.launchVehicle },
+    };
+  }
+
+  public setSpacecraftPart(category: ComponentCategory, part: SpacecraftPart): void {
+    if (!part || !part.id) {
+      throw new TypeError('setSpacecraftPart: part must be a valid SpacecraftPart.');
+    }
+    validatePartNumericalValues(part);
+
+    this.spacecraftConfig.parts[category] = part;
+
+    // Reset readiness and launch authorization upon design changes
+    this.isReadinessCertified = false;
+    this.readinessCertifiedAtMET = undefined;
+    this.acknowledgedWarnings = [];
+    this.isLaunchAuthorized = false;
+    this.launchAuthorizedAtMET = undefined;
+    this.validationReport = undefined;
+
+    // If propulsion changed, update propellant capacity and live subsystem
+    if (category === 'propulsion') {
+      const { propellantCapacityKg } = getPropulsionSpecs(part);
+      this.propellantCapacityKg = propellantCapacityKg;
+      const propSub = this.flightComputer.getSubsystemManager().getSubsystem('PROPULSION') as PropulsionSubsystem;
+      if (propSub) {
+        propSub.setPropellantRemainingKg(propellantCapacityKg);
+      }
+    }
+
+    // If campaign has progressed beyond SPACECRAFT_DESIGN before LAUNCH, roll back to re-validate
+    if (this.campaignManager) {
+      const currentStage = this.campaignManager.getCurrentStageId();
+      const currentIdx = CAMPAIGN_STAGES_SEQUENCE.indexOf(currentStage);
+      const designIdx = CAMPAIGN_STAGES_SEQUENCE.indexOf('SPACECRAFT_DESIGN');
+      const launchIdx = CAMPAIGN_STAGES_SEQUENCE.indexOf('LAUNCH');
+      if (currentIdx > designIdx && currentIdx < launchIdx) {
+        this.campaignManager.getStateMachine().transitionTo(
+          'SPACECRAFT_DESIGN',
+          this.flightComputer.getCurrentMETSeconds(),
+          { note: `Spacecraft architecture modified (${category}: ${part.name}); resetting validation and readiness.` }
+        );
+        this.campaignManager.evaluateCurrentStage();
+      }
+    }
+
+    this.updateSnapshot();
+    if (this.autoPersistCampaign) {
+      try {
+        this.campaignManager?.saveSync();
+      } catch {
+        // Fallback
+      }
+    }
+  }
+
+  public setLaunchVehicle(vehicle: LaunchVehicle): void {
+    if (!vehicle || !vehicle.id) {
+      throw new TypeError('setLaunchVehicle: vehicle must be a valid LaunchVehicle.');
+    }
+    this.spacecraftConfig.launchVehicle = vehicle;
+
+    // Invalidate readiness and authorization
+    this.isReadinessCertified = false;
+    this.readinessCertifiedAtMET = undefined;
+    this.acknowledgedWarnings = [];
+    this.isLaunchAuthorized = false;
+    this.launchAuthorizedAtMET = undefined;
+    this.validationReport = undefined;
+
+    if (this.campaignManager) {
+      const currentStage = this.campaignManager.getCurrentStageId();
+      const currentIdx = CAMPAIGN_STAGES_SEQUENCE.indexOf(currentStage);
+      const designIdx = CAMPAIGN_STAGES_SEQUENCE.indexOf('SPACECRAFT_DESIGN');
+      const launchIdx = CAMPAIGN_STAGES_SEQUENCE.indexOf('LAUNCH');
+      if (currentIdx > designIdx && currentIdx < launchIdx) {
+        this.campaignManager.getStateMachine().transitionTo(
+          'SPACECRAFT_DESIGN',
+          this.flightComputer.getCurrentMETSeconds(),
+          { note: `Launch vehicle modified to ${vehicle.name}; resetting validation and readiness.` }
+        );
+        this.campaignManager.evaluateCurrentStage();
+      }
+    }
+
+    this.updateSnapshot();
+    if (this.autoPersistCampaign) {
+      try {
+        this.campaignManager?.saveSync();
+      } catch {
+        // Fallback
+      }
+    }
+  }
+
+  public getSpacecraftMetrics(): SpacecraftMetrics {
+    return calculateSpacecraftMetrics(this.spacecraftConfig);
+  }
+
+  public getValidationReport(): SpacecraftValidationReport | undefined {
+    return this.validationReport;
+  }
+
+  public validateSpacecraftArchitecture(): SpacecraftValidationReport {
+    const report = evaluateSpacecraftConfiguration(this.spacecraftConfig);
+    this.validationReport = report;
+
+    if (report.overallStatus === 'PASS' || report.overallStatus === 'WARNING') {
+      this.emitCampaignEvent('SPACECRAFT_CONFIGURED');
+      this.emitCampaignEvent('VALIDATION_COMPLETED', { status: report.overallStatus });
+    } else {
+      this.emitCampaignEvent('VALIDATION_FAILED', {
+        status: report.overallStatus,
+        failures: report.failures,
+        missingData: report.missingData,
+      });
+    }
+
+    this.updateSnapshot();
+    if (this.autoPersistCampaign) {
+      try {
+        this.campaignManager?.saveSync();
+      } catch {
+        // Fallback
+      }
+    }
+    return report;
+  }
+
+  public certifyMissionReadiness(options?: { acknowledgeWarnings?: boolean }): {
+    success: boolean;
+    reasons?: string[];
+    requiresWarningAcknowledgment?: boolean;
+    warnings?: string[];
+  } {
+    if (!this.validationReport) {
+      this.validationReport = evaluateSpacecraftConfiguration(this.spacecraftConfig);
+    }
+
+    const reasons: string[] = [];
+
+    if (this.validationReport.overallStatus === 'FAIL') {
+      reasons.push('Spacecraft engineering validation status is FAIL.');
+    }
+    if (this.validationReport.overallStatus === 'INCOMPLETE') {
+      reasons.push('Spacecraft engineering validation is INCOMPLETE. Required subsystems missing.');
+    }
+
+    const metrics = calculateSpacecraftMetrics(this.spacecraftConfig);
+    if (!metrics.isWithinBudget) {
+      reasons.push(`Budget exceeded (${metrics.budgetUsedPercent.toFixed(1)}% / 100%).`);
+    }
+    if (!metrics.isWithinPayloadCapacity) {
+      reasons.push(`Payload capacity exceeded (${metrics.totalWetMassKg.toFixed(0)} kg > ${metrics.launchVehicleMaxPayloadKg} kg).`);
+    }
+    if (metrics.incompatibilities.length > 0) {
+      reasons.push(...metrics.incompatibilities);
+    }
+
+    const criticalFaults = this.flightComputer.getFaultManager().getFaultsBySeverity('CRITICAL');
+    if (criticalFaults.length > 0) {
+      reasons.push(`Unresolved critical faults present (${criticalFaults.length}).`);
+    }
+
+    if (reasons.length > 0) {
+      this.isReadinessCertified = false;
+      this.readinessCertifiedAtMET = undefined;
+      this.updateSnapshot();
+      return { success: false, reasons };
+    }
+
+    // Explicit warning acknowledgment gate
+    if (this.validationReport.overallStatus === 'WARNING') {
+      if (!options?.acknowledgeWarnings && this.acknowledgedWarnings.length === 0) {
+        return {
+          success: false,
+          requiresWarningAcknowledgment: true,
+          warnings: this.validationReport.warnings,
+          reasons: [
+            'Engineering validation contains unresolved warnings requiring explicit Flight Director acknowledgment: ' +
+              this.validationReport.warnings.join('; '),
+          ],
+        };
+      }
+      if (options?.acknowledgeWarnings) {
+        this.acknowledgedWarnings = [...this.validationReport.warnings];
+      }
+    }
+
+    const currentMET = this.flightComputer.getCurrentMETSeconds();
+    this.isReadinessCertified = true;
+    this.readinessCertifiedAtMET = currentMET;
+
+    this.emitCampaignEvent('READINESS_CERTIFIED');
+
+    this.updateSnapshot();
+    if (this.autoPersistCampaign) {
+      try {
+        this.campaignManager?.saveSync();
+      } catch {
+        // Fallback
+      }
+    }
+    return { success: true };
+  }
+
+  public authorizeLaunch(atMET?: number): { success: boolean; message: string } {
+    if (!this.isReadinessCertified) {
+      return {
+        success: false,
+        message: 'Launch authorization rejected: Mission readiness review has not been certified.',
+      };
+    }
+
+    if (this.validationReport?.overallStatus === 'FAIL' || this.validationReport?.overallStatus === 'INCOMPLETE') {
+      return {
+        success: false,
+        message: 'Launch authorization rejected: Spacecraft architecture failed engineering validation.',
+      };
+    }
+
+    const currentState = this.flightComputer.getExecutionController().getState();
+    if (currentState === 'PRELAUNCH_HOLD') {
+      return {
+        success: false,
+        message: 'Launch authorization rejected: Launch vehicle is currently in PRELAUNCH_HOLD.',
+      };
+    }
+
+    const currentMET = atMET ?? this.flightComputer.getCurrentMETSeconds();
+    this.isLaunchAuthorized = true;
+    this.launchAuthorizedAtMET = currentMET;
+
+    if (currentState === 'INITIALIZED') {
+      this.flightComputer.getExecutionController().transitionTo(
+        'STANDBY',
+        currentMET,
+        'Launch authorization granted by Flight Director; systems in countdown standby.'
+      );
+    }
+
+    this.emitCampaignEvent('LAUNCH_AUTHORIZED');
+
+    this.updateSnapshot();
+    if (this.autoPersistCampaign) {
+      try {
+        this.campaignManager?.saveSync();
+      } catch {
+        // Fallback
+      }
+    }
+    return {
+      success: true,
+      message: 'Launch authorization granted by Flight Operations Director.',
+    };
+  }
+
+  public async executeLaunchSequence(): Promise<{ success: boolean; flightState: string; propellantConsumedKg: number; message: string }> {
+    const currentState = this.flightComputer.getExecutionController().getState();
+    if (currentState === 'ACTIVE') {
+      throw new Error('executeLaunchSequence: Spacecraft is already active in flight. Cannot re-execute launch sequence.');
+    }
+    if (currentState === 'PRELAUNCH_HOLD') {
+      throw new Error('executeLaunchSequence: Cannot launch while in PRELAUNCH_HOLD.');
+    }
+    if (this.isExecutingLaunch) {
+      throw new Error('executeLaunchSequence: Launch sequence is already in progress.');
+    }
+    if (!this.isLaunchAuthorized) {
+      throw new Error('executeLaunchSequence: Launch authorization has not been granted. Cannot initiate launch sequence.');
+    }
+
+    this.isExecutingLaunch = true;
+    try {
+      const currentMET = this.flightComputer.getCurrentMETSeconds();
+
+      this.emitCampaignEvent('LAUNCH_INITIATED');
+
+      const propSub = this.flightComputer.getSubsystemManager().getSubsystem('PROPULSION') as PropulsionSubsystem;
+      const burnMassKg = Math.min(25.0, propSub?.getPropellantRemainingKg() ?? 25.0);
+      if (propSub && burnMassKg > 0) {
+        propSub.consumePropellant(burnMassKg);
+      }
+
+      if (currentState === 'STANDBY' || currentState === 'INITIALIZED') {
+        if (currentState === 'INITIALIZED') {
+          this.flightComputer.getExecutionController().transitionTo(
+            'STANDBY',
+            currentMET,
+            'Terminal countdown auto-transition to STANDBY.'
+          );
+        }
+        this.flightComputer.getExecutionController().transitionTo(
+          'ACTIVE',
+          currentMET,
+          'Liftoff and stage separation confirmed. Spacecraft active in flight.'
+        );
+      }
+
+      if (!this.eventEngine.getTimeController().isRunning()) {
+        this.eventEngine.getTimeController().resume();
+      }
+
+      this.updateSnapshot();
+
+      this.emitCampaignEvent('LAUNCH_COMPLETE');
+      // CRIT-01 FIX: TJI is a separate navigation maneuver, NOT emitted here.
+
+      // CRIT-02 FIX: Invalidate launch authorization after liftoff
+      this.isLaunchAuthorized = false;
+      this.launchAuthorizedAtMET = undefined;
+
+      this.updateSnapshot();
+      return {
+        success: true,
+        flightState: this.flightComputer.getExecutionController().getState(),
+        propellantConsumedKg: burnMassKg,
+        message: 'Liftoff and ascent confirmed. Spacecraft active in initial parking orbit.',
+      };
+    } finally {
+      this.isExecutingLaunch = false;
+    }
+  }
+
+  public abortLaunch(reason: string): { success: boolean; message: string } {
+    const currentMET = this.flightComputer.getCurrentMETSeconds();
+    this.isLaunchAuthorized = false;
+    this.launchAuthorizedAtMET = undefined;
+    this.isReadinessCertified = false;
+    this.readinessCertifiedAtMET = undefined;
+    this.acknowledgedWarnings = [];
+
+    const fsw = this.flightComputer.getExecutionController();
+    const state = fsw.getState();
+    if (state === 'STANDBY' || state === 'INITIALIZED') {
+      fsw.transitionTo('PRELAUNCH_HOLD', currentMET, `Launch countdown aborted: ${reason}`);
+    } else if (state === 'ACTIVE') {
+      fsw.transitionTo('SAFE_MODE', currentMET, `Launch sequence aborted: ${reason}`);
+    }
+
+    this.campaignManager?.getStateMachine().fail(`Launch aborted: ${reason}`, currentMET);
+    this.campaignManager?.evaluateCurrentStage(currentMET);
+
+    this.updateSnapshot();
+    return {
+      success: true,
+      message: `Launch aborted: ${reason}`,
+    };
+  }
+
   public getAvailableDecisions(): readonly DecisionOption[] {
     const met = this.flightComputer.getCurrentMETSeconds();
     return this.decisionManager.generateAndValidateOptions(met);
@@ -611,7 +1131,23 @@ export class SimulationRuntime implements RuntimeCommandInterface {
 
   public evaluateDecision(optionId: string): DecisionEvaluationReport {
     const options = this.getAvailableDecisions();
-    const opt = options.find((o) => o.id === optionId);
+    let opt = options.find((o) => o.id === optionId);
+    if (!opt) {
+      const activeRecord = this.decisionManager.getAuthorizationEngine().getRecord(optionId);
+      if (activeRecord) {
+        opt = activeRecord.option;
+        const met = this.flightComputer.getCurrentMETSeconds();
+        this.decisionManager.syncEngineeringSnapshot(met);
+        const snap = this.decisionManager.getEvidenceManager().getEngineeringSnapshot();
+        opt.validationResult = this.decisionManager.getValidator().validate(
+          opt,
+          snap,
+          this.decisionManager.getObjectiveEvaluator(),
+          met
+        );
+        activeRecord.option.validationResult = opt.validationResult;
+      }
+    }
     if (!opt) {
       throw new Error(`SimulationRuntime: Decision option '${optionId}' not found.`);
     }
@@ -800,6 +1336,26 @@ export class SimulationRuntime implements RuntimeCommandInterface {
       },
       navigation: this.navManager.exportState(),
       surface: this.surfaceManager.exportState(),
+      prelaunch: {
+        selectedMissionId: this.selectedMissionId,
+        briefingAcknowledged: this.briefingAcknowledged,
+        spacecraftConfig: this.getSpacecraftConfig(),
+        validationReport: this.validationReport,
+        isReadinessCertified: this.isReadinessCertified,
+        readinessCertifiedAtMET: this.readinessCertifiedAtMET,
+        isLaunchAuthorized: this.isLaunchAuthorized,
+        launchAuthorizedAtMET: this.launchAuthorizedAtMET,
+        acknowledgedWarnings: [...this.acknowledgedWarnings],
+      },
+      campaign: {
+        currentStageId: this.campaignManager.getCurrentStageId(),
+        currentStageStatus: this.campaignManager.getStatus(),
+        completedStageIds: this.campaignManager.getCompletedStages(),
+        stageHistory: this.campaignManager.getHistory(),
+        processedEventIds: Array.from(this.campaignManager.getEventBridge().getProcessedEventIds()),
+        processedEventTypes: Array.from(this.campaignManager.getEventBridge().getProcessedEventTypes()),
+      },
+      missionEvaluation: this.missionEvaluation,
     };
   }
 
@@ -869,7 +1425,44 @@ export class SimulationRuntime implements RuntimeCommandInterface {
       this.surfaceManager.restoreState(snapshot.surface);
     }
 
-    // 9. Refresh current snapshot and notify listeners
+    // 9. Restore Prelaunch State (backward-compatible)
+    if (snapshot.prelaunch) {
+      this.selectedMissionId = snapshot.prelaunch.selectedMissionId ?? 'europa-survey';
+      this.briefingAcknowledged = snapshot.prelaunch.briefingAcknowledged ?? false;
+      if (snapshot.prelaunch.spacecraftConfig) {
+        this.spacecraftConfig = {
+          name: snapshot.prelaunch.spacecraftConfig.name,
+          parts: { ...snapshot.prelaunch.spacecraftConfig.parts },
+          launchVehicle: { ...snapshot.prelaunch.spacecraftConfig.launchVehicle },
+        };
+      }
+      this.validationReport = snapshot.prelaunch.validationReport;
+      this.isReadinessCertified = snapshot.prelaunch.isReadinessCertified ?? false;
+      this.readinessCertifiedAtMET = snapshot.prelaunch.readinessCertifiedAtMET;
+      this.isLaunchAuthorized = snapshot.prelaunch.isLaunchAuthorized ?? false;
+      this.launchAuthorizedAtMET = snapshot.prelaunch.launchAuthorizedAtMET;
+      this.acknowledgedWarnings = snapshot.prelaunch.acknowledgedWarnings ? [...snapshot.prelaunch.acknowledgedWarnings] : [];
+    }
+
+    // 10. Restore Mission Evaluation (backward-compatible)
+    if (snapshot.missionEvaluation) {
+      this.missionEvaluation = snapshot.missionEvaluation;
+      this.anomalyDecisionChosen = snapshot.missionEvaluation.anomalyDecision;
+    }
+
+    // 11. Restore Campaign State
+    if (snapshot.campaign) {
+      this.campaignManager.restoreState(
+        snapshot.campaign.currentStageId,
+        snapshot.campaign.currentStageStatus,
+        [...snapshot.campaign.completedStageIds],
+        [...snapshot.campaign.stageHistory],
+        snapshot.campaign.processedEventIds,
+        snapshot.campaign.processedEventTypes
+      );
+    }
+
+    // 12. Refresh current snapshot and notify listeners
     this.updateSnapshot();
   }
 
@@ -888,6 +1481,13 @@ export class SimulationRuntime implements RuntimeCommandInterface {
   public async executeNavigationManeuver(maneuverId: string): Promise<ManeuverExecutionResult> {
     const currentMET = this.flightComputer.getCurrentMETSeconds();
     const result = await this.navManager.executeManeuver(maneuverId, currentMET);
+    this.updateSnapshot();
+    return result;
+  }
+
+  public async executeJupiterApproach(): Promise<ManeuverExecutionResult> {
+    const currentMET = this.flightComputer.getCurrentMETSeconds();
+    const result = await this.navManager.executeJupiterApproach(currentMET);
     this.updateSnapshot();
     return result;
   }
@@ -941,9 +1541,97 @@ export class SimulationRuntime implements RuntimeCommandInterface {
     return result;
   }
 
+  public completeEuropaReconnaissance(): { success: boolean; message: string } {
+    const flyby = this.navManager.getEuropaFlybyState();
+    if (!flyby.reconnaissanceDataAcquired && this.scienceManager.getDataRegistry().getAllLevel2().length === 0) {
+      return { success: false, message: 'Reconnaissance sounding data has not been acquired.' };
+    }
+    this.emitCampaignEvent('EUROPA_FLYBY_COMPLETE', {
+      reconnaissanceCompleted: true,
+      scansCount: flyby.highResolutionScansCompleted,
+    });
+    this.updateSnapshot();
+    return { success: true, message: 'Europa reconnaissance survey complete. Surface landing preparation authorized.' };
+  }
+
+  public selectLandingSite(siteName: string = 'Pelagon Chaos'): { success: boolean; landingSite: string } {
+    this.emitCampaignEvent('LANDING_SITE_SELECTED', {
+      landingSite: siteName,
+      coordinates: '30.2°N, 215.4°W',
+      terrainClassification: 'Pelagon Chaos / Ridged Plains',
+    });
+    this.updateSnapshot();
+    return { success: true, landingSite: siteName };
+  }
+
+  public authorizeParkingOrbitAssumption(): { success: boolean; message: string } {
+    const currentMET = this.flightComputer.getCurrentMETSeconds();
+    const navRes = this.navManager.authorizeParkingOrbitAssumption(currentMET);
+    this.surfaceManager.authorizeParkingOrbitPrerequisite(currentMET);
+    this.emitCampaignEvent('PARKING_ORBIT_ASSUMPTION_AUTHORIZED', {
+      assumption: '100 km circular Europa parking orbit assumption acknowledged [SIMPLIFIED_OPERATIONAL_MODEL]',
+    });
+    this.updateSnapshot();
+    return { success: true, message: navRes.message };
+  }
+
+  public async executeLanderDeployment(): Promise<ManeuverExecutionResult> {
+    const stage = this.campaignManager.getCurrentStageId();
+    if (stage !== 'SURFACE_MISSION_PREPARATION' && stage !== 'LANDER_DEPLOYMENT') {
+      return {
+        success: false,
+        maneuverId: 'mnv-lander-deploy',
+        maneuverType: 'LANDER_DEPLOYMENT',
+        executedAtMET: this.flightComputer.getCurrentMETSeconds(),
+        actualDeltaVMps: 0,
+        propellantConsumedKg: 0,
+        failureReason: 'Lander deployment requires completed Europa reconnaissance and surface mission preparation stage.',
+        validationReport: {
+          status: 'FAIL',
+          isFeasible: false,
+          reasons: ['Lander deployment requires completed Europa reconnaissance and surface mission preparation stage.'],
+          requiredDeltaVMps: 0,
+          requiredPropellantKg: 0,
+          availablePropellantKg: 0,
+          propellantMarginKg: 0,
+          burnDurationSeconds: 0,
+          initialMassKg: 0,
+          finalMassKg: 0,
+        },
+      };
+    }
+    const currentMET = this.flightComputer.getCurrentMETSeconds();
+    const result = await this.navManager.executeManeuver('mnv-lander-deploy', currentMET);
+    if (result.success) {
+      this.emitCampaignEvent('LANDER_DEPLOYMENT_COMPLETE', {
+        targetSite: 'Pelagon Chaos',
+      });
+    }
+    this.updateSnapshot();
+    return result;
+  }
+
+  public async executeLanderPoweredDescent(): Promise<ManeuverExecutionResult> {
+    const currentMET = this.flightComputer.getCurrentMETSeconds();
+    const result = await this.navManager.executeManeuver('mnv-lander-descent', currentMET);
+    if (result.success) {
+      this.emitCampaignEvent('LANDER_TOUCHDOWN', {
+        targetSite: 'Pelagon Chaos',
+        terminalVelocityMps: 0.8,
+      });
+    }
+    this.updateSnapshot();
+    return result;
+  }
+
   public transmitSurfaceDataToRelay(): { success: boolean; bytesUploaded: number; message: string } {
     const currentMET = this.flightComputer.getCurrentMETSeconds();
     const result = this.surfaceManager.transmitDataToRelay(currentMET);
+    if (result.success) {
+      this.emitCampaignEvent('SURFACE_SAMPLING_COMPLETE', {
+        bytesUploaded: result.bytesUploaded,
+      });
+    }
     this.updateSnapshot();
     return result;
   }
@@ -951,5 +1639,267 @@ export class SimulationRuntime implements RuntimeCommandInterface {
   public setRoverOperatingMode(mode: RoverOperatingMode): void {
     this.surfaceManager.setOperatingMode(mode);
     this.updateSnapshot();
+  }
+
+  public queueAllStoredScienceForDownlink(): { queuedCount: number; totalBytes: number } {
+    const storagePackets = this.commManager.getStorage().getAllPackets();
+    const telemetryQueue = this.commManager.getTelemetryQueue();
+    let queuedCount = 0;
+    let totalBytes = 0;
+
+    for (const pkt of storagePackets) {
+      if (pkt.category === 'science' && !telemetryQueue.hasPacket(pkt.id)) {
+        try {
+          telemetryQueue.enqueue({
+            id: pkt.id,
+            category: 'science',
+            payload: { source: 'SSDR_SCIENCE_ARCHIVE', packetId: pkt.id },
+            sizeBytes: pkt.sizeBytes,
+            priority: pkt.priority ?? 100,
+          });
+          queuedCount++;
+          totalBytes += pkt.sizeBytes;
+        } catch {
+          // Packet already in queue
+        }
+      }
+    }
+    this.updateSnapshot();
+    return { queuedCount, totalBytes };
+  }
+
+  public executeDsnDownlinkStep(durationSeconds?: number): {
+    success: boolean;
+    bytesTransferred: number;
+    newlyReceivedCount: number;
+  } {
+    const currentMET = this.flightComputer.getCurrentMETSeconds();
+    const position = this.flightComputer.getPosition();
+    const ecef = this.flightComputer.getResolvedECEFPosition(currentMET);
+    const target: SpacecraftPointingTarget = {
+      subSpacecraftLatitudeDeg: ecef.subSpacecraftLatitudeDeg,
+      subSpacecraftLongitudeDeg: ecef.subSpacecraftLongitudeDeg,
+      distanceMetres: position.distanceMetres,
+    };
+    const spacecraftComm: SpacecraftCommConfig = {
+      transmitPowerWatts: this.spacecraftConfig?.parts?.communication?.powerKw ? this.spacecraftConfig.parts.communication.powerKw * 1000 : 20.0,
+      antennaGainDbi: 46.5,
+    };
+
+    // Calculate required pass duration to transfer queued science packets at achievable rate
+    const pendingPackets = this.commManager.getTelemetryQueue().getAllPackets()
+      .filter((p) => p.status === 'QUEUED' || p.status === 'INTERRUPTED');
+    const pendingBytes = pendingPackets.reduce((acc, p) => acc + (p.sizeBytes - p.transmittedBytes), 0);
+    const rateBps = 100_000;
+    const requiredPassSeconds = rateBps > 0 && pendingBytes > 0 ? Math.ceil((pendingBytes * 8) / rateBps) : 3600;
+    const effectiveDuration = Math.max(durationSeconds ?? 0, requiredPassSeconds, 3600);
+
+    const commStep = this.commManager.processStep(effectiveDuration, currentMET, target, spacecraftComm);
+    const owlt = Math.ceil(position.distanceMetres / 299_792_458);
+    const arrived = this.commManager.getTelemetryQueue().updateArrivals(currentMET + effectiveDuration + owlt);
+
+    for (const pkt of arrived) {
+      this.decisionManager.getEvidenceManager().addEvidence({
+        id: `ev-dsn-${pkt.id}`,
+        sourceType: 'COMMUNICATION_STATUS',
+        sourceId: pkt.id,
+        summary: `Confirmed downlink transmission of science telemetry packet ${pkt.id} to Deep Space Network.`,
+        timestampMET: currentMET + effectiveDuration + owlt,
+        confidenceScore: 0.95,
+        provenance: 'VERIFIED',
+        isFictionalConstruct: false,
+        payload: { packetId: pkt.id, sizeBytes: pkt.sizeBytes, category: pkt.category },
+      });
+    }
+
+    const allTelemetry = this.commManager.getTelemetryQueue().getAllPackets();
+    const scienceTelemetry = allTelemetry.filter((p) => p.category === 'science');
+    if (scienceTelemetry.length > 0 && scienceTelemetry.every((p) => p.status === 'RECEIVED_EARTH')) {
+      this.emitCampaignEvent('DATA_TRANSMISSION_COMPLETE', {
+        packetsReturned: scienceTelemetry.length,
+        totalBytes: scienceTelemetry.reduce((acc, p) => acc + p.sizeBytes, 0),
+      });
+    }
+
+    this.updateSnapshot();
+    return {
+      success: commStep.isDownlinkActive || arrived.length > 0 || scienceTelemetry.length > 0,
+      bytesTransferred: commStep.telemetryBytesTransferred,
+      newlyReceivedCount: arrived.length,
+    };
+  }
+
+  public executeAnomalyDecision(decision: 'analyze' | 'sample' | 'withdraw'): { success: boolean; decision: string } {
+    if (this.campaignManager.getCurrentStageId() !== 'ANOMALY_INVESTIGATION') {
+      throw new Error(`Cannot execute anomaly decision: current stage is ${this.campaignManager.getCurrentStageId()}, expected ANOMALY_INVESTIGATION.`);
+    }
+    const currentMET = this.flightComputer.getCurrentMETSeconds();
+    this.anomalyDecisionChosen = decision;
+
+    this.decisionManager.getHistoryTracker().archiveRecord({
+      decisionId: `dec-anomaly-${decision}-${currentMET}`,
+      option: {
+        id: `opt-anomaly-${decision}`,
+        title: `Anomaly Response: ${decision.toUpperCase()}`,
+        description: `Executive choice to ${decision} the Relic-Omega precursor anomaly.`,
+        category: 'PRIORITIZE_ANOMALY',
+        evidenceReferences: [],
+        prerequisites: [],
+        resourceRequirements: {
+          estimatedPowerWatts: 0,
+          estimatedPropellantKg: 0,
+          estimatedStorageBytes: 0,
+          estimatedDurationSeconds: 0,
+        },
+        riskAssessment: {
+          compositeRiskScore: decision === 'analyze' ? 40 : decision === 'sample' ? 25 : 10,
+          highestSeverity: 'LOW',
+          hasHardConstraintViolation: false,
+          risks: [],
+          isAcceptableForExecution: true,
+          evaluationMET: currentMET,
+        },
+      },
+      status: 'EXECUTED',
+      proposedAtMET: currentMET,
+      authorizedAtMET: currentMET,
+      authorizationReason: `Mission Director authorized anomaly protocol: ${decision}`,
+      executedAtMET: currentMET,
+      consequences: [
+        {
+          type: 'OBJECTIVE_PROGRESS',
+          description: `Anomaly protocol executed: ${decision}`,
+          affectedTarget: 'Relic-Omega',
+          deltaOrValue: true,
+          appliedAtMET: currentMET,
+        },
+      ],
+    });
+
+    this.emitCampaignEvent('ANOMALY_INVESTIGATED', {
+      decision,
+      target: 'Relic-Omega Torus Singularity [FICTIONAL_CONSTRUCT]',
+      timestampMET: currentMET,
+    });
+
+    this.updateSnapshot();
+    return { success: true, decision };
+  }
+
+  public evaluateMissionOutcome(): { success: boolean; report: MissionEvaluationReport } {
+    const currentMET = this.flightComputer.getCurrentMETSeconds();
+    const snap = this.getSnapshot();
+
+    const totalObjectives = snap.objectives.length;
+    const completedObjs = snap.objectives.filter((o) => o.isCompleted);
+    const completedCount = completedObjs.length;
+    const objPercent = totalObjectives > 0 ? Math.round((completedCount / totalObjectives) * 100) : 0;
+
+    const allTelemetry = this.commManager.getTelemetryQueue().getAllPackets();
+    const receivedPackets = allTelemetry.filter((p) => p.status === 'RECEIVED_EARTH');
+    const returnedBytes = receivedPackets.reduce((acc, p) => acc + p.sizeBytes, 0);
+    const storagePackets = this.commManager.getStorage().getAllPackets();
+    const totalAcquiredBytes = storagePackets.reduce((acc, p) => acc + p.sizeBytes, 0);
+
+    const sciValPercent = totalAcquiredBytes > 0
+      ? Math.min(100, Math.round((returnedBytes / totalAcquiredBytes) * 100))
+      : 80;
+
+    const propRemain = snap.propellantRemainingKg;
+    const propCap = snap.propellantCapacityKg;
+    const resEffPercent = propCap > 0 ? Math.max(10, Math.min(100, Math.round((propRemain / propCap) * 100 + 40))) : 80;
+
+    const activeFaults = snap.faults.activeCount;
+    const roverDose = snap.surface?.rover.cumulativeRadiationRads ?? 0;
+    let riskPercent = Math.max(20, Math.min(100, 100 - activeFaults * 15 - Math.round(roverDose / 50)));
+    if (this.anomalyDecisionChosen === 'withdraw') riskPercent = Math.min(100, riskPercent + 15);
+    if (this.anomalyDecisionChosen === 'analyze') riskPercent = Math.max(10, riskPercent - 10);
+
+    let score = Math.round((objPercent * 40 + sciValPercent * 30 + resEffPercent * 15 + riskPercent * 15) * 10);
+    if (this.anomalyDecisionChosen === 'analyze') score += 400;
+    if (this.anomalyDecisionChosen === 'sample') score += 200;
+
+    let outcome: 'FULL_SUCCESS' | 'PARTIAL_SUCCESS' | 'MISSION_FAILURE' = 'FULL_SUCCESS';
+    if (completedCount >= 3 && returnedBytes > 0) {
+      outcome = 'FULL_SUCCESS';
+    } else if (completedCount >= 1 || totalAcquiredBytes > 0) {
+      outcome = 'PARTIAL_SUCCESS';
+    } else {
+      outcome = 'MISSION_FAILURE';
+    }
+
+    const discoveries = [
+      'Subsurface ocean dielectric reflectors confirmed at >15 km depth',
+      'Plume volatile signature & organic detection verified',
+      'Pelagon Chaos pristine cryogenic ice geochemical composition logged',
+    ];
+    if (this.anomalyDecisionChosen === 'analyze') {
+      discoveries.push('Toroidal aperture energy frequency resonance patterns mapped [FICTIONAL]');
+    } else if (this.anomalyDecisionChosen === 'sample') {
+      discoveries.push('Precursor alloy isotopic matrix crystalline lattice retrieved [FICTIONAL]');
+    } else if (this.anomalyDecisionChosen === 'withdraw') {
+      discoveries.push('Standoff gravitational gradient and safety perimeter established [FICTIONAL]');
+    }
+
+    let decisionSummary = 'Expedition-V completed nominal exploration directives across the Jovian system.';
+    if (this.anomalyDecisionChosen === 'analyze') {
+      decisionSummary = 'Aggressive energetic radar and harmonic scan pierced outer mantle, detecting active non-natural resonance patterns.';
+    } else if (this.anomalyDecisionChosen === 'sample') {
+      decisionSummary = 'Crystalline core samples extracted from the gate perimeter ring; extraterrestrial alloy verified.';
+    } else if (this.anomalyDecisionChosen === 'withdraw') {
+      decisionSummary = 'Vessel maintained safe standoff vector to guarantee crew and telemetry safety; verified telemetry successfully returned to Sol Command.';
+    }
+
+    const report: MissionEvaluationReport = {
+      outcome,
+      finalScore: score,
+      maxScore: 10000,
+      objectiveCompletionPercent: objPercent,
+      resourceEfficiencyPercent: resEffPercent,
+      riskHandlingPercent: riskPercent,
+      scientificValuePercent: sciValPercent,
+      discoveries,
+      decisionSummary,
+      scienceBytesReturnedToEarth: returnedBytes,
+      totalScienceBytesAcquired: totalAcquiredBytes,
+      evaluatedAtMET: currentMET,
+      completedObjectiveCount: completedCount,
+      totalObjectiveCount: totalObjectives,
+      propellantRemainingKg: propRemain,
+      propellantCapacityKg: propCap,
+      radiationDoseRads: roverDose,
+      activeFaultCount: activeFaults,
+      anomalyInvestigated: this.anomalyDecisionChosen !== undefined,
+      anomalyDecision: this.anomalyDecisionChosen,
+    };
+
+    this.missionEvaluation = report;
+
+    this.emitCampaignEvent('MISSION_OBJECTIVES_EVALUATED', {
+      outcome,
+      finalScore: score,
+      completedCount,
+      totalObjectives,
+    });
+
+    this.updateSnapshot();
+    return { success: true, report };
+  }
+
+  public archiveMissionDebrief(): { success: boolean; message: string } {
+    const currentMET = this.flightComputer.getCurrentMETSeconds();
+    this.emitCampaignEvent('MISSION_DEBRIEF_ARCHIVED', {
+      archivedAtMET: currentMET,
+      campaignCompleted: true,
+    });
+    this.updateSnapshot();
+    if (this.autoPersistCampaign) {
+      try {
+        this.campaignManager?.saveSync();
+      } catch {
+        // Fallback
+      }
+    }
+    return { success: true, message: 'Expedition-V telemetry permanently archived. Campaign complete.' };
   }
 }

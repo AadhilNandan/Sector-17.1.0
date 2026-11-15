@@ -268,6 +268,26 @@ export class FlightComputer {
       },
       { allowInSafeMode: true }
     );
+
+    // 7. AUTHORIZE_LAUNCH
+    this.commandExecutor.registerHandler(
+      'AUTHORIZE_LAUNCH',
+      async (payload: any, context) => {
+        if (this.executionController.getState() === 'INITIALIZED') {
+          this.executionController.transitionTo(
+            'STANDBY',
+            context.currentMETSeconds,
+            'Launch authorization command executed: countdown standby.'
+          );
+        }
+        return {
+          status: 'LAUNCH_AUTHORIZED',
+          destination: payload?.destination ?? 'Europa',
+          currentMET: context.currentMETSeconds,
+        };
+      },
+      { allowInSafeMode: false }
+    );
   }
 
   /* -------------------------------------------------------------------------- */

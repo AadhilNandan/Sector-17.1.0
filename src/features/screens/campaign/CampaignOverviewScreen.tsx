@@ -48,6 +48,7 @@ export const CampaignOverviewScreen: React.FC = () => {
 
   const [selectedStageId, setSelectedStageId] = useState<CampaignStageId>(currentStageId);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [dismissedLockAlert, setDismissedLockAlert] = useState(false);
 
   const selectedStageConfig = CAMPAIGN_STAGE_CONFIGS[selectedStageId] ?? CAMPAIGN_STAGE_CONFIGS[currentStageId];
   const advanceCheck = runtime.getCampaignManager().canAdvanceToNextStage();
@@ -165,17 +166,49 @@ export const CampaignOverviewScreen: React.FC = () => {
         </div>
       </header>
 
-      {/* Route Guard Locked Route Notification */}
-      {lockInfo?.lockReason && (
+      {/* Route Guard Locked Route Notification & Clear Navigation Actions */}
+      {!dismissedLockAlert && lockInfo?.lockReason && (
         <div
           data-testid="campaign-route-guard-alert"
-          className="flex items-center gap-2.5 px-6 py-2.5 bg-amber-500/10 border-b border-amber-500/30 text-amber-300 font-mono text-xs select-none animate-fade-in"
+          className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 px-6 py-2.5 bg-amber-500/15 border-b border-amber-500/40 text-amber-300 font-mono text-xs select-none animate-fade-in shadow-lg"
         >
-          <ShieldAlert size={15} className="text-amber-400 shrink-0" />
-          <span className="font-bold uppercase tracking-wider text-amber-200">
-            ACCESS RESTRICTED [{lockInfo.lockedRoute}]:
-          </span>
-          <span className="text-amber-300/90">{lockInfo.lockReason}</span>
+          <div className="flex items-center gap-2.5 flex-1 min-w-0">
+            <ShieldAlert size={16} className="text-amber-400 shrink-0" />
+            <div className="truncate">
+              <span className="font-bold uppercase tracking-wider text-amber-200">
+                ACCESS RESTRICTED [{lockInfo.lockedRoute}]:{' '}
+              </span>
+              <span className="text-amber-300/90">{lockInfo.lockReason}</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => navigate(CAMPAIGN_STAGE_CONFIGS[currentStageId]?.associatedRoute || '/')}
+              className="px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 text-[11px] font-semibold transition-colors cursor-pointer"
+              data-testid="alert-proceed-current-btn"
+            >
+              PROCEED TO CURRENT STAGE
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="px-2 py-1 rounded bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white border border-white/10 text-[11px] transition-colors cursor-pointer"
+              data-testid="alert-main-menu-btn"
+            >
+              MAIN MENU
+            </button>
+            <button
+              type="button"
+              onClick={() => setDismissedLockAlert(true)}
+              className="p-1 rounded text-amber-400/70 hover:text-amber-200 transition-colors cursor-pointer"
+              title="Dismiss Notice"
+              aria-label="Dismiss Notice"
+            >
+              ✕
+            </button>
+          </div>
         </div>
       )}
 

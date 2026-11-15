@@ -26,11 +26,13 @@ export interface CampaignManagerOptions {
   initialStageId?: CampaignStageId;
   runtime?: SimulationRuntime;
   persistence?: CampaignPersistenceEngine;
+  autoPersist?: boolean;
 }
 
 export class CampaignManager {
   private readonly campaignId: string;
-  private stateMachine: CampaignStateMachine;
+  private autoPersist: boolean;
+  private stateMachine!: CampaignStateMachine;
   private requirementsEvaluator: CampaignRequirementsEvaluator;
   private eventBridge: CampaignEventBridge;
   private persistence: CampaignPersistenceEngine;
@@ -39,13 +41,23 @@ export class CampaignManager {
   private runtimeUnsubscribe?: () => void;
   private listeners: Set<() => void> = new Set();
   private activeBlockers: string[] = [];
+  private pendingRuntimeSnapshot?: any;
 
   constructor(options: CampaignManagerOptions = {}) {
     this.campaignId = options.campaignId?.trim() || 'default-campaign';
-    this.stateMachine = new CampaignStateMachine(options.initialStageId ?? 'CAMPAIGN_INTRO');
+    this.autoPersist = options.autoPersist ?? false;
     this.requirementsEvaluator = new CampaignRequirementsEvaluator();
     this.persistence = options.persistence ?? new CampaignPersistenceEngine();
     this.eventBridge = new CampaignEventBridge(this);
+
+    let loaded = false;
+    if (this.autoPersist) {
+      loaded = this.loadSync();
+    }
+
+    if (!loaded) {
+      this.stateMachine = new CampaignStateMachine(options.initialStageId ?? 'CAMPAIGN_INTRO');
+    }
 
     if (options.runtime) {
       this.attachRuntime(options.runtime);
@@ -99,6 +111,16 @@ export class CampaignManager {
     this.detachRuntime();
     this.runtime = runtime;
 
+    // Restore any pending runtime snapshot restored during early loadSync
+    if (this.pendingRuntimeSnapshot) {
+      try {
+        runtime.restoreSaveSnapshot(this.pendingRuntimeSnapshot);
+      } catch {
+        // Fallback
+      }
+      this.pendingRuntimeSnapshot = undefined;
+    }
+
     // Attach event engine to event bridge
     this.eventBridge.attachEventEngine(runtime.getEventEngine());
 
@@ -148,6 +170,27 @@ export class CampaignManager {
   }
 
   /**
+   * Directly restores campaign state machine and event bridge from serialized snapshot.
+   */
+  public restoreState(
+    currentStageId: CampaignStageId,
+    currentStatus: CampaignStageStatus,
+    completedStages: CampaignStageId[],
+    history: any[],
+    processedEventIds: readonly string[] = [],
+    processedEventTypes: readonly string[] = []
+  ): void {
+    this.stateMachine = new CampaignStateMachine(
+      currentStageId,
+      currentStatus,
+      completedStages,
+      history
+    );
+    this.eventBridge.restore(processedEventIds as string[], processedEventTypes as string[]);
+    this.notifyListeners();
+  }
+
+  /**
    * Evaluates the current active stage requirements and updates status (ACTIVE vs BLOCKED vs FAILED).
    */
   public evaluateCurrentStage(currentMET?: number): void {
@@ -186,6 +229,11 @@ export class CampaignManager {
     }
 
     if (targetStageId === currentStageId) {
+      return { canProgress: true, reasons: [] };
+    }
+
+    // Direct progression to MISSION_DEBRIEF from Mission Operations (skipping surface/anomaly)
+    if (targetStageId === 'MISSION_DEBRIEF' && validity.valid) {
       return { canProgress: true, reasons: [] };
     }
 
@@ -274,6 +322,13 @@ export class CampaignManager {
 
     const transitionResult = this.stateMachine.transitionTo(destination, met, options);
     this.evaluateCurrentStage(met);
+    if (transitionResult.success && this.autoPersist) {
+      try {
+        this.saveSync();
+      } catch {
+        // Fallback if in restricted sandbox
+      }
+    }
     return transitionResult;
   }
 
@@ -391,13 +446,20 @@ export class CampaignManager {
     const met = atMET ?? this.runtime?.getFlightComputer().getCurrentMETSeconds() ?? 0;
     this.stateMachine.fail(reason, met);
     this.activeBlockers = [`CRITICAL MISSION FAILURE: ${reason}`];
+    if (this.autoPersist) {
+      try {
+        this.saveSync();
+      } catch {
+        // Fallback
+      }
+    }
     this.notifyListeners();
   }
 
   /**
-   * Saves the current campaign and simulation state checkpoint to local persistence.
+   * Saves the current campaign and simulation state checkpoint synchronously to local persistence.
    */
-  public async save(): Promise<boolean> {
+  public saveSync(): boolean {
     const met = this.runtime?.getFlightComputer().getCurrentMETSeconds() ?? 0;
     const snap = this.runtime?.getSnapshot();
     const runtimeSnapshot = this.runtime?.exportSaveSnapshot();
@@ -429,14 +491,21 @@ export class CampaignManager {
       runtimeSnapshot,
     };
 
-    return this.persistence.saveCampaign(saveData);
+    return this.persistence.saveCampaignSync(saveData);
   }
 
   /**
-   * Restores campaign state from local persistence.
+   * Saves the current campaign and simulation state checkpoint to local persistence (async wrapper).
    */
-  public async load(): Promise<boolean> {
-    const loadedData = await this.persistence.loadCampaign(this.campaignId);
+  public async save(): Promise<boolean> {
+    return this.saveSync();
+  }
+
+  /**
+   * Restores campaign state synchronously from local persistence.
+   */
+  public loadSync(): boolean {
+    const loadedData = this.persistence.loadCampaignSync(this.campaignId);
     if (!loadedData) {
       return false;
     }
@@ -460,11 +529,20 @@ export class CampaignManager {
     // 3. Restore authoritative simulation runtime state if present (CRIT-01)
     if (loadedData.runtimeSnapshot && this.runtime) {
       this.runtime.restoreSaveSnapshot(loadedData.runtimeSnapshot);
+    } else if (loadedData.runtimeSnapshot) {
+      this.pendingRuntimeSnapshot = loadedData.runtimeSnapshot;
     }
 
     this.evaluateCurrentStage(loadedData.savedAtMET);
     this.notifyListeners();
     return true;
+  }
+
+  /**
+   * Restores campaign state from local persistence (async wrapper).
+   */
+  public async load(): Promise<boolean> {
+    return this.loadSync();
   }
 
   /**

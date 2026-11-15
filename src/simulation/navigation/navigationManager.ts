@@ -239,14 +239,21 @@ export class NavigationManager {
     if (plan.type === 'TRANS_JOVIAN_INJECTION') {
       const propRemaining = this.getPropellantRemainingKg();
       const requiredPropellantKg = 15.0; // Upper stage insertion with attitude separation propellant
-      const isFeasible =
-        propRemaining >= requiredPropellantKg && !this.isPropulsionIsolated() && this.isEngineNominal();
+      const hasProp = propRemaining >= requiredPropellantKg;
+      const valvesOk = !this.isPropulsionIsolated();
+      const engineOk = this.isEngineNominal();
+      const isFeasible = hasProp && valvesOk && engineOk;
+
+      const reasons: string[] = [];
+      if (!hasProp) reasons.push(`Insufficient propellant (${propRemaining.toFixed(1)} kg < ${requiredPropellantKg} kg required).`);
+      if (!valvesOk) reasons.push('Propulsion isolation valves are closed.');
+      if (!engineOk) reasons.push('Main propulsion engine is degraded or offline.');
+      if (isFeasible) reasons.push('Trans-Jovian Injection launch vehicle upper-stage profile verified.');
+
       const report: ManeuverValidationReport = {
         status: isFeasible ? 'PASS' : 'FAIL',
         isFeasible,
-        reasons: isFeasible
-          ? ['Trans-Jovian Injection launch vehicle upper-stage profile verified.']
-          : ['Cannot execute injection burn: propellant or engine constraints unmet.'],
+        reasons,
         requiredDeltaVMps: plan.deltaVMps,
         requiredPropellantKg,
         availablePropellantKg: propRemaining,
@@ -254,6 +261,56 @@ export class NavigationManager {
         burnDurationSeconds: plan.estimatedBurnDurationSeconds,
         initialMassKg: AETHON_DRY_MASS_KG + propRemaining,
         finalMassKg: AETHON_DRY_MASS_KG + propRemaining - requiredPropellantKg,
+      };
+      this.lastValidationReport = report;
+      return report;
+    }
+
+    if (plan.type === 'MIDCOURSE_CORRECTION') {
+      const prop = this.getPropellantRemainingKg();
+      const valvesIsolated = this.isPropulsionIsolated();
+      const engineNominal = this.isEngineNominal();
+
+      const report = validateManeuverFeasibility(
+        plan.deltaVMps,
+        AETHON_DRY_MASS_KG,
+        prop,
+        AETHON_MAIN_ENGINE_ISP_SECONDS,
+        AETHON_MAIN_ENGINE_THRUST_NEWTONS,
+        {
+          areValvesIsolated: valvesIsolated,
+          isEngineNominal: engineNominal,
+          requiredMinMarginKg: AETHON_PROPELLANT_CAPACITY_KG * AETHON_MIN_PROPELLANT_MARGIN_PERCENT,
+        }
+      );
+      this.lastValidationReport = report;
+      return report;
+    }
+
+    if (plan.type === 'JUPITER_APPROACH') {
+      const tjiDone =
+        this.executedManeuvers.some((m) => m.maneuverType === 'TRANS_JOVIAN_INJECTION' && m.success) ||
+        this.currentPhase === 'HELIOCENTRIC_CRUISE';
+
+      const reasons: string[] = [];
+      let status: 'PASS' | 'FAIL' = 'PASS';
+
+      if (!tjiDone) {
+        status = 'FAIL';
+        reasons.push('Cannot execute Jupiter Hill sphere ingress: Trans-Jovian Injection (TJI) has not been completed.');
+      }
+
+      const report: ManeuverValidationReport = {
+        status,
+        isFeasible: status === 'PASS',
+        reasons: reasons.length ? reasons : ['Jupiter Hill sphere approach corridor verified. Hyperbolic arrival trajectory aligned.'],
+        requiredDeltaVMps: 0,
+        requiredPropellantKg: 0,
+        availablePropellantKg: this.getPropellantRemainingKg(),
+        propellantMarginKg: this.getPropellantRemainingKg(),
+        burnDurationSeconds: 0,
+        initialMassKg: AETHON_DRY_MASS_KG + this.getPropellantRemainingKg(),
+        finalMassKg: AETHON_DRY_MASS_KG + this.getPropellantRemainingKg(),
       };
       this.lastValidationReport = report;
       return report;
@@ -393,6 +450,66 @@ export class NavigationManager {
       return res;
     }
 
+    if (plan.type === 'MIDCOURSE_CORRECTION') {
+      this.consumeAethonPropellant(validation.requiredPropellantKg);
+      this.markPlanExecuted(planIndex, currentMET);
+      this.recordBurnMetrics(plan.deltaVMps, validation.requiredPropellantKg);
+
+      this.emitEvent('MIDCOURSE_CORRECTION_COMPLETE', currentMET, {
+        maneuverId: plan.id,
+        deltaVMps: plan.deltaVMps,
+        propellantConsumedKg: validation.requiredPropellantKg,
+        arrivalTarget: 'JUPITER',
+      });
+
+      const res: ManeuverExecutionResult = {
+        success: true,
+        maneuverId: plan.id,
+        maneuverType: plan.type,
+        executedAtMET: currentMET,
+        actualDeltaVMps: plan.deltaVMps,
+        propellantConsumedKg: validation.requiredPropellantKg,
+        resultingOrbit: this.currentOrbit,
+        validationReport: validation,
+      };
+      this.executedManeuvers.push(res);
+      return res;
+    }
+
+    if (plan.type === 'JUPITER_APPROACH') {
+      this.currentPhase = 'JUPITER_APPROACH';
+      this.centralBody = 'JUPITER';
+      this.markPlanExecuted(planIndex, currentMET);
+
+      // Transition to hyperbolic approach orbit toward perijove
+      this.currentOrbit = createOrbitalElements(
+        'JUPITER',
+        this.jupiterCapture.perijoveRadiusMetres,
+        this.jupiterCapture.perijoveRadiusMetres * 5.0,
+        1.26686534e17, // MU_JUPITER
+        0.05,
+        0
+      );
+
+      this.emitEvent('JUPITER_ARRIVAL', currentMET, {
+        perijoveRadiusM: this.jupiterCapture.perijoveRadiusMetres,
+        arrivalVelocityInfinityMps: this.jupiterCapture.arrivalVelocityInfinityMps,
+      });
+
+      const res: ManeuverExecutionResult = {
+        success: true,
+        maneuverId: plan.id,
+        maneuverType: plan.type,
+        executedAtMET: currentMET,
+        actualDeltaVMps: 0,
+        propellantConsumedKg: 0,
+        resultingOrbit: this.currentOrbit,
+        validationReport: validation,
+      };
+      this.executedManeuvers.push(res);
+      return res;
+    }
+
     if (plan.type === 'JUPITER_ORBIT_INSERTION') {
       const propRemaining = this.getPropellantRemainingKg();
       const joi = executeJupiterOrbitInsertion(this.jupiterCapture, propRemaining, currentMET, {
@@ -414,10 +531,16 @@ export class NavigationManager {
       this.markPlanExecuted(planIndex, currentMET);
       this.recordBurnMetrics(plan.deltaVMps, joi.result.propellantConsumedKg);
 
-      this.emitEvent('JUPITER_ARRIVAL', currentMET, { perijoveRadiusM: this.jupiterCapture.perijoveRadiusMetres });
+      // Emit JUPITER_ARRIVAL if not already emitted on approach ingress
+      const arrivalAlreadyEmitted = this.executedManeuvers.some((m) => m.maneuverType === 'JUPITER_APPROACH' && m.success);
+      if (!arrivalAlreadyEmitted) {
+        this.emitEvent('JUPITER_ARRIVAL', currentMET, { perijoveRadiusM: this.jupiterCapture.perijoveRadiusMetres });
+      }
+
       this.emitEvent('JUPITER_ORBIT_INSERTION_COMPLETE', currentMET, {
         deltaVMps: joi.result.actualDeltaVMps,
         semiMajorAxisM: this.currentOrbit.semiMajorAxisMetres,
+        perijoveRadiusM: this.jupiterCapture.perijoveRadiusMetres,
       });
 
       this.executedManeuvers.push(joi.result);
@@ -536,6 +659,11 @@ export class NavigationManager {
     return genericRes;
   }
 
+  public async executeJupiterApproach(currentMET?: number): Promise<ManeuverExecutionResult> {
+    const met = currentMET ?? this.flightComputer?.getCurrentMETSeconds() ?? 101_800_000;
+    return this.executeManeuver('mnv-approach-01', met);
+  }
+
   /* -------------------------------------------------------------------------- */
   /* Science & Reconnaissance Triggers                                          */
   /* -------------------------------------------------------------------------- */
@@ -546,8 +674,8 @@ export class NavigationManager {
     level0Product?: Level0Product<ReasonRawPayload>;
     reason?: string;
   } {
-    // Only valid when in Europa reconnaissance phase or observation window
-    const inRecon = this.currentPhase === 'EUROPA_RECONNAISSANCE' || this.europaFlyby.inObservationWindow;
+    // Only valid when in Europa reconnaissance phase, Jovian orbit targeting Europa, or observation window
+    const inRecon = this.currentPhase === 'EUROPA_RECONNAISSANCE' || this.currentPhase === 'JOVIAN_ORBIT' || this.europaFlyby.inObservationWindow;
     if (!inRecon) {
       return {
         success: false,

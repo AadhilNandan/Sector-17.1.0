@@ -1,47 +1,69 @@
 /**
  * SECTOR 17 — THE LAST EXPEDITION
- * Design Tokens & Visual Hierarchy (Phase 2A)
+ * Design Tokens & Visual Foundations (Phase 7.2.1)
+ *
+ * Identity: "THE EXPEDITION RECORD"
+ * 85% Grounded Aerospace Realism / 15% Deep-Space Mystery
  */
 
 export const tokens = {
   colors: {
-    // Background Colors
+    // Grounded Foundation Palette
+    void: '#07090C',
+    hull: '#0D1116',
+    panel: '#151B22',
+    panelRaised: '#1C242D',
+    rule: '#2B3642',
+
+    // Text Hierarchy
+    textPrimary: '#E6E2D6',
+    textSecondary: '#A9B0B5',
+    textMuted: '#6B757D',
+
+    // Functional Status & Accents
+    signalIce: '#7FB7D4',
+    cautionAmber: '#E0A43A',
+    faultRed: '#D8503F',
+    nominalGreen: '#6FAE7C',
+    jovianOchre: '#B5733C',
+    europaIce: '#8FB8CC',
+
+    // Restricted Anomaly Palette
+    omegaLume: '#D8E6A0',
+    omegaUmber: '#2A2218',
+
+    // Backward-Compatibility Aliases
     background: {
-      voidBlack: '#05070B',
-      deepSpace: '#080D16',
-      midnightNavy: '#0B1422',
-      panelSurface: '#101925',
-      elevatedSurface: '#162232',
+      voidBlack: '#07090C',
+      deepSpace: '#0D1116',
+      midnightNavy: '#151B22',
+      panelSurface: '#151B22',
+      elevatedSurface: '#1C242D',
     },
-    // Glassmorphic Panel Surfaces
-    glass: {
-      panel: 'rgba(10, 17, 29, 0.75)',
-      panelElevated: 'rgba(16, 26, 44, 0.88)',
-      borderSubtle: 'rgba(255, 255, 255, 0.09)',
-      borderMedium: 'rgba(255, 255, 255, 0.16)',
-      borderAmber: 'rgba(245, 166, 35, 0.35)',
-      borderCyan: 'rgba(53, 198, 244, 0.35)',
-    },
-    // Text Colors
     text: {
-      primary: '#F1F5FA',
-      secondary: '#A5B1C2',
-      muted: '#6D7A8D',
+      primary: '#E6E2D6',
+      secondary: '#A9B0B5',
+      muted: '#6B757D',
     },
-    // Accent Colors
     accent: {
-      missionAmber: '#F5A623',
-      warmGold: '#D88A18',
-      technicalCyan: '#35C6F4',
-      successGreen: '#31C48D',
-      warningAmber: '#F5A623',
-      criticalRed: '#EF6464',
+      missionAmber: '#E0A43A',
+      warmGold: '#B5733C',
+      technicalCyan: '#7FB7D4',
+      successGreen: '#6FAE7C',
+      warningAmber: '#E0A43A',
+      criticalRed: '#D8503F',
     },
   },
   typography: {
-    display: '"Space Grotesk", system-ui, -apple-system, sans-serif',
-    interface: '"Inter", system-ui, -apple-system, sans-serif',
+    display: '"Barlow Condensed", system-ui, -apple-system, sans-serif',
+    interface: '"IBM Plex Sans", system-ui, -apple-system, sans-serif',
     technical: '"IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace',
+    narrative: '"Newsreader", Georgia, serif',
+  },
+  geometry: {
+    radius: '2px',
+    borderWidth: '1px',
+    borderColor: '#2B3642',
   },
 } as const;
 

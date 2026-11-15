@@ -50,9 +50,37 @@ npm install
 # Start Vite dev server with HMR
 npm run dev
 
+# Run Vitest test suite (575 passing tests across 47 suites)
+npm test
+
 # Run TypeScript compilation & production build
 npm run build
 
 # Preview production build locally
 npm run preview
 ```
+
+---
+
+## NASA Space Apps Challenge Submission Overview
+
+### 1. Mission Context: Expedition V — The Europa Survey
+**SECTOR 17 — THE LAST EXPEDITION** is a browser-based aerospace mission simulation and exploration game. Players step into the role of Mission Director and Flight Operations Lead for *Expedition V*, guiding the deep-space spacecraft **AETHON** from initial configuration in a cleanroom bay through launch, interplanetary cruise, Jupiter orbital capture, Europa reconnaissance, surface landing, micro-rover traverse, and the investigation of an unexpected precursor anomaly.
+
+### 2. Scientific Modeling vs. Gameplay Abstractions
+
+| Domain | Scientific Aerospace Models | Gameplay Abstractions & Narrative Elements |
+| :--- | :--- | :--- |
+| **Orbital Mechanics** | Tsiolkovsky Rocket Equation, Vis-Viva equation, Keplerian two-body propagation, continuous delta-V and mass depletion tracking. | Discrete maneuver planning phases (TJI, TCM-1, Jupiter Hill sphere ingress, JOI) with automated guidance execution. |
+| **Deep Space Communications** | Friis transmission formula, antenna diameter aperture gain, FSPL, Shannon capacity, DSN ground stations (Goldstone, Madrid, Canberra) with Earth-rotation line-of-sight elevation masks, and relativistic One-Way Light Time ($OWLT = d/c$). | Packetized storage-and-forward telemetry queue with accelerated manual DSN pass trigger for player convenience. |
+| **Power & Thermal** | Inverse-square solar irradiance attenuation ($P(r) \propto 1/r^2$, yielding ~3.7% solar flux at Jupiter compared to 1 AU), distance-invariant RTG Plutonium thermoelectric generation, Stefan-Boltzmann radiative equilibrium. | Lumped thermal node equilibrium across spacecraft bus with discrete operating states (NOMINAL, SAFE, DEGRADED). |
+| **Science Instruments** | Modeling inspired by NASA Europa Clipper: REASON ice-penetrating radar sounding (dielectric permittivity, subsurface reflector detection) and MASPEX volatile mass spectrometer. | Accelerated Level 0 to Level 2 automated pipeline and anomaly classification. |
+| **Europa Surface & Rover** | Cryogenic vacuum regolith physical properties, terrain slope traversal hazards, wheel mechanical wear, and ionizing radiation accumulation. | 2D discrete orthogonal/diagonal grid kinematics and stylized 2.5D visual scenes. |
+| **Precursor Anomaly** | Real-world telemetry constraints, sensor payload handling, and systematic risk management decisions. | **Fictional narrative construct**: The *Relic-Omega Torus Singularity* represents an unknown extraterrestrial precursor artifact, driving player decisions and multi-ending campaign outcomes. |
+
+### 3. Architecture & Technologies
+- **Front-End & UI**: React 19, TypeScript 5.8, Tailwind CSS v4, Lucide React icons.
+- **Simulation Engine**: Client-side authoritative runtime (`SimulationRuntime`) coordinating flight computer, navigation manager, surface manager, communications manager, and mission decision engine.
+- **Sound Design**: Procedural Web Audio API synthesizer generating real-time telemetry beeps, engine rumbles, alarms, and fanfare without external audio assets.
+- **Campaign State Machine**: 18 deterministic campaign stages with strict precondition guards, route protection, event bridging, and complete save/restore serialization.
+- **Verification**: 575 automated unit and integration tests across 47 test files with 100% pass rate.

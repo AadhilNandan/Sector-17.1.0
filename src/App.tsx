@@ -6,7 +6,7 @@ import { SimulationProvider } from './runtime';
 
 export const App: React.FC = () => {
   return (
-    <SimulationProvider campaignId="EXPEDITION-V">
+    <SimulationProvider campaignId="EXPEDITION-V" config={{ initialState: 'INITIALIZED', autoPersistCampaign: true }}>
       <ExpeditionProvider>
         <RouterProvider router={router} />
       </ExpeditionProvider>

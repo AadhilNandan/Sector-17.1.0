@@ -31,6 +31,7 @@ export interface DecisionExecutorDependencies {
   scienceManager?: ScienceProcessingManager;
   commManager?: CommunicationManager;
   navManager?: any;
+  runtime?: any;
   validator: DecisionValidator;
   authorizationEngine: DecisionAuthorizationEngine;
   consequenceEngine: MissionConsequenceEngine;
@@ -395,6 +396,28 @@ export class DecisionExecutor {
                 'Spacecraft autonomous safe mode triggered. Payload systems halted.',
                 'flightComputer',
                 'SAFE_MODE',
+                currentMET
+              )
+            );
+            break;
+          }
+
+          case 'LAUNCH_AUTHORIZATION': {
+            if (this.deps.flightComputer) {
+              const execCtrl = this.deps.flightComputer.getExecutionController();
+              if (execCtrl.getState() === 'INITIALIZED') {
+                execCtrl.transitionTo('STANDBY', currentMET, 'Launch authorization confirmed: countdown ready.');
+              }
+            }
+            if ((this.deps as any).runtime && typeof (this.deps as any).runtime.authorizeLaunch === 'function') {
+              (this.deps as any).runtime.authorizeLaunch(currentMET);
+            }
+            consequences.push(
+              this.deps.consequenceEngine.recordConsequence(
+                'COMMAND_DISPATCHED',
+                'Flight Director Go/No-Go operational poll unanimous GO. Launch countdown authorized.',
+                'flightDirectorConsole',
+                'GO_CONFIRMED',
                 currentMET
               )
             );

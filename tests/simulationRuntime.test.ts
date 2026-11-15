@@ -33,7 +33,7 @@ describe('Simulation Runtime & React Integration', () => {
   /* -------------------------------------------------------------------------- */
   describe('1. Runtime Initialization', () => {
     it('initializes in READY state and wires all simulation components', () => {
-      const runtime = new SimulationRuntime('init-test-camp');
+      const runtime = new SimulationRuntime('init-test-camp', { initialState: 'ACTIVE' });
 
       expect(runtime.getCampaignId()).toBe('init-test-camp');
       expect(runtime.getLifecycle()).toBe('READY');

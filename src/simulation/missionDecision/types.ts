@@ -64,6 +64,8 @@ export interface SpacecraftEngineeringSnapshot {
   readonly parkingOrbitPrerequisiteMet?: boolean;
   readonly navigationPhase?: string;
   readonly campaignStageId?: string;
+  readonly readinessCertified?: boolean;
+  readonly engineeringValidationStatus?: string;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -172,7 +174,8 @@ export type DecisionCategory =
   | 'PRESERVE_SPACECRAFT'
   | 'TRANSMIT_FINDINGS'
   | 'DEPLOY_LANDER'
-  | 'ABORT_OR_SUSPEND';
+  | 'ABORT_OR_SUSPEND'
+  | 'LAUNCH_AUTHORIZATION';
 
 export type DecisionValidationStatus =
   | 'FEASIBLE'

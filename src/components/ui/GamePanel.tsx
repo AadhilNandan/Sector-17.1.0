@@ -18,31 +18,31 @@ export const GamePanel: React.FC<GamePanelProps> = ({
   ...props
 }) => {
   const variantClass = {
-    solid: 'glass-panel',
-    subtle: 'bg-[#0B1422]/65 backdrop-blur-md border border-white/8 shadow-xl',
-    highlight: 'glass-panel-highlight',
-    elevated: 'glass-panel-elevated',
+    solid: 'aerospace-panel',
+    subtle: 'bg-[#0D1116]/80 border border-[#2B3642]',
+    highlight: 'aerospace-panel-highlight',
+    elevated: 'aerospace-panel-raised',
   }[variant];
 
   return (
-    <div className={cn('relative rounded-[14px] overflow-hidden', variantClass, className)} {...props}>
+    <div className={cn('relative rounded-[2px] overflow-hidden', variantClass, className)} {...props}>
       {(title || headerAction) && (
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/8 bg-[#080D16]/40">
+        <div className="flex items-center justify-between px-4 py-2.5 border-b border-[#2B3642] bg-[#0D1116]">
           <div>
             {title && (
-              <h3 className="font-display text-xs md:text-sm font-semibold tracking-wider uppercase text-[#F1F5FA]">
+              <h3 className="font-display text-xs md:text-sm font-semibold tracking-wider uppercase text-[#E6E2D6]">
                 {title}
               </h3>
             )}
             {subtitle && (
-              <p className="font-mono text-[10px] text-[#A5B1C2] mt-0.5 tracking-wide">{subtitle}</p>
+              <p className="font-mono text-[10px] text-[#A9B0B5] mt-0.5 tracking-wide">{subtitle}</p>
             )}
           </div>
           {headerAction && <div className="shrink-0">{headerAction}</div>}
         </div>
       )}
 
-      <div className="p-5">{children}</div>
+      <div className="p-4">{children}</div>
     </div>
   );
 };

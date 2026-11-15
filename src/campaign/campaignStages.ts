@@ -43,11 +43,22 @@ export const CAMPAIGN_STAGE_CONFIGS: Record<CampaignStageId, CampaignStageConfig
         description: 'Command parameters and mission profile reviewed.',
         type: 'CUSTOM',
         isMandatory: true,
-        evaluator: () => ({ satisfied: true }),
+        evaluator: (ctx) => {
+          const acked =
+            ctx.processedEventTypes.has('EVT_BRIEFING_ACKNOWLEDGED') ||
+            ctx.processedEventIds.has('EVT_BRIEFING_ACKNOWLEDGED') ||
+            ctx.processedEventTypes.has('BRIEFING_ACKNOWLEDGED') ||
+            ctx.processedEventIds.has('BRIEFING_ACKNOWLEDGED') ||
+            ctx.snapshot?.briefingAcknowledged === true;
+          return {
+            satisfied: acked,
+            reason: !acked ? 'Expedition briefing directive has not been acknowledged' : undefined,
+          };
+        },
       },
     ],
     requiredObjectiveIds: [],
-    relevantEventTypes: ['CAMPAIGN_INITIALIZED'],
+    relevantEventTypes: ['CAMPAIGN_INITIALIZED', 'EVT_BRIEFING_ACKNOWLEDGED', 'BRIEFING_ACKNOWLEDGED'],
   },
 
   MISSION_SELECTION: {
@@ -64,9 +75,18 @@ export const CAMPAIGN_STAGE_CONFIGS: Record<CampaignStageId, CampaignStageConfig
         description: 'Requires completion of briefing.',
         type: 'CUSTOM',
         isMandatory: true,
-        evaluator: (ctx) => ({
-          satisfied: ctx.processedEventIds.has('EVT_BRIEFING_ACKNOWLEDGED') || true,
-        }),
+        evaluator: (ctx) => {
+          const acked =
+            ctx.processedEventTypes.has('EVT_BRIEFING_ACKNOWLEDGED') ||
+            ctx.processedEventIds.has('EVT_BRIEFING_ACKNOWLEDGED') ||
+            ctx.processedEventTypes.has('BRIEFING_ACKNOWLEDGED') ||
+            ctx.processedEventIds.has('BRIEFING_ACKNOWLEDGED') ||
+            ctx.snapshot?.briefingAcknowledged === true;
+          return {
+            satisfied: acked,
+            reason: !acked ? 'Requires directive briefing acknowledgment' : undefined,
+          };
+        },
       },
     ],
     completionRequirements: [
@@ -76,7 +96,16 @@ export const CAMPAIGN_STAGE_CONFIGS: Record<CampaignStageId, CampaignStageConfig
         description: 'Europa designated as target survey destination.',
         type: 'CUSTOM',
         isMandatory: true,
-        evaluator: () => ({ satisfied: true }),
+        evaluator: (ctx) => {
+          const selected =
+            ctx.processedEventTypes.has('MISSION_SELECTED') ||
+            ctx.processedEventIds.has('MISSION_SELECTED') ||
+            Boolean(ctx.snapshot?.selectedMissionId);
+          return {
+            satisfied: selected,
+            reason: !selected ? 'Mission destination target not confirmed' : undefined,
+          };
+        },
       },
     ],
     requiredObjectiveIds: [],
@@ -213,7 +242,11 @@ export const CAMPAIGN_STAGE_CONFIGS: Record<CampaignStageId, CampaignStageConfig
         evaluator: (ctx) => {
           const history = ctx.snapshot?.decisionHistory ?? [];
           const hasLaunchAuth =
-            history.some((h) => h.status === 'APPROVED' || h.status === 'EXECUTED' || h.decisionId.includes('launch')) ||
+            history.some(
+              (h) =>
+                (h.option?.category === 'LAUNCH_AUTHORIZATION' || h.decisionId.startsWith('opt-launch-authorization')) &&
+                (h.status === 'APPROVED' || h.status === 'EXECUTED')
+            ) ||
             ctx.processedEventTypes.has('LAUNCH_AUTHORIZED') ||
             ctx.processedEventIds.has('LAUNCH_AUTHORIZED');
           return {
@@ -238,12 +271,15 @@ export const CAMPAIGN_STAGE_CONFIGS: Record<CampaignStageId, CampaignStageConfig
     completionRequirements: [
       {
         id: 'req-launch-complete',
-        title: 'Trans-Jovian Injection & Spacecraft Active',
+        title: 'Liftoff & Ascent Staging Complete',
         description: 'Spacecraft operational in active flight state.',
         type: 'FLIGHT_STATE',
         isMandatory: true,
         evaluator: (ctx) => {
-          const state = ctx.snapshot?.flightState ?? 'PRELAUNCH_HOLD';
+          const state =
+            ctx.flightComputer?.getExecutionController().getState() ??
+            ctx.snapshot?.flightState ??
+            'PRELAUNCH_HOLD';
           const isReleased = state === 'ACTIVE';
           return {
             satisfied: isReleased,

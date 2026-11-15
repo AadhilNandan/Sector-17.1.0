@@ -183,6 +183,23 @@ export const MissionDecisionScreen: React.FC = () => {
       />
 
       {/* 2. Feedback / Alert Notification Banner */}
+      {snap.isLaunchAuthorized && (
+        <div className="mx-4 md:mx-6 mt-3 px-4 py-2.5 rounded-lg bg-[#31C48D]/20 border border-[#31C48D]/50 text-[#31C48D] text-xs font-mono flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <ShieldCheck size={16} />
+            <span className="font-bold">LAUNCH AUTHORIZATION GRANTED — Systems nominal for countdown.</span>
+          </div>
+          <GameButton
+            variant="amber"
+            size="sm"
+            onClick={() => navigate('/operations')}
+            className="h-8 text-[11px] font-bold"
+          >
+            PROCEED TO LAUNCH OPERATIONS
+          </GameButton>
+        </div>
+      )}
+
       {localFeedback && (
         <div
           className={`px-4 py-2 border-b flex items-center justify-between text-xs font-mono z-30 transition-all ${

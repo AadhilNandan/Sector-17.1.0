@@ -4,17 +4,33 @@
  * Refrains from claiming an active link when no line-of-sight pass exists.
  */
 
-import React from 'react';
-import { Radio, ArrowDownCircle, ArrowUpCircle, Clock } from 'lucide-react';
+import React, { useState } from 'react';
+import { Radio, ArrowDownCircle, ArrowUpCircle, Clock, Send, Download } from 'lucide-react';
 import { GamePanel } from '../../../components/ui/GamePanel';
-import { useSimulationSnapshot } from '../../../runtime';
+import { useSimulationSnapshot, useCommunications } from '../../../runtime';
 
 export const CommunicationsPanel: React.FC = () => {
   const snap = useSimulationSnapshot();
   const comm = snap.communications;
+  const { queueAllStoredScienceForDownlink, executeDsnDownlinkStep } = useCommunications();
+  const [downlinkStatus, setDownlinkStatus] = useState<string | null>(null);
 
   const owltSec = comm.oneWayLightTimeSeconds;
   const owltMin = owltSec / 60;
+
+  const handleQueueScience = () => {
+    const res = queueAllStoredScienceForDownlink();
+    setDownlinkStatus(`Queued ${res.queuedCount} telemetry packet(s) (${(res.totalBytes / 1e6).toFixed(1)} MB).`);
+  };
+
+  const handleExecuteDownlink = () => {
+    const res = executeDsnDownlinkStep(3600);
+    setDownlinkStatus(
+      res.success
+        ? `DSN Downlink pass executed. Received ${res.newlyReceivedCount} packet(s) at Earth.`
+        : 'DSN downlink pending window or transmission.'
+    );
+  };
 
   return (
     <GamePanel
@@ -104,6 +120,33 @@ export const CommunicationsPanel: React.FC = () => {
             </div>
             <div className="text-xs font-bold text-[#F5A623]">{owltMin.toFixed(1)}m</div>
           </div>
+        </div>
+
+        {/* Downlink Controls */}
+        <div className="pt-2 border-t border-white/5 space-y-1.5">
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={handleQueueScience}
+              className="flex-1 py-1.5 px-2 bg-white/5 hover:bg-white/10 border border-white/10 hover:border-white/20 rounded text-[10px] text-[#F1F5FA] font-mono flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Send size={11} className="text-[#35C6F4]" />
+              <span>Queue Science</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExecuteDownlink}
+              className="flex-1 py-1.5 px-2 bg-[#31C48D]/15 hover:bg-[#31C48D]/25 border border-[#31C48D]/30 hover:border-[#31C48D]/50 rounded text-[10px] text-[#31C48D] font-mono font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Download size={11} className="text-[#31C48D]" />
+              <span>DSN Downlink</span>
+            </button>
+          </div>
+          {downlinkStatus && (
+            <div className="text-[10px] text-[#A5B1C2] bg-black/40 p-1.5 rounded border border-white/5 leading-tight">
+              {downlinkStatus}
+            </div>
+          )}
         </div>
       </div>
     </GamePanel>

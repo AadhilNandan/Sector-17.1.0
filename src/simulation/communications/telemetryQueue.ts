@@ -158,6 +158,10 @@ export class TelemetryQueue {
     return true;
   }
 
+  public hasPacket(packetId: string): boolean {
+    return this.queue.has(packetId);
+  }
+
   public getPacket(packetId: string): TelemetryPacket | undefined {
     const p = this.queue.get(packetId);
     return p ? { ...p } : undefined;

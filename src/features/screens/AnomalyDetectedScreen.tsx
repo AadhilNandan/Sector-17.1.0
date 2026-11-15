@@ -6,6 +6,7 @@ import { GamePanel } from '../../components/ui/GamePanel';
 import { GameButton } from '../../components/ui/GameButton';
 import { AnomalyChamberScene } from '../../components/scenes/AnomalyChamberScene';
 import { useExpedition } from '../../context/ExpeditionContext';
+import { useSimulationRuntime } from '../../runtime';
 import type { AnomalyDecision } from '../../types/game';
 import { sounds } from '../../utils/soundEffects';
 import {
@@ -19,6 +20,7 @@ import {
 
 export const AnomalyDetectedScreen: React.FC = () => {
   const navigate = useNavigate();
+  const runtime = useSimulationRuntime();
   const { anomalyDecision, makeAnomalyDecision } = useExpedition();
   const [selectedLocal, setSelectedLocal] = useState<AnomalyDecision>(
     anomalyDecision ?? 'analyze'
@@ -33,6 +35,23 @@ export const AnomalyDetectedScreen: React.FC = () => {
     sounds.playClick();
     setSelectedLocal(decision);
     makeAnomalyDecision(decision);
+    try {
+      runtime.executeAnomalyDecision(decision);
+    } catch {
+      // Stage safety fallback
+    }
+  };
+
+  const handleProceedToDebrief = () => {
+    sounds.playClick();
+    try {
+      runtime.queueAllStoredScienceForDownlink();
+      runtime.executeDsnDownlinkStep(3600);
+      runtime.evaluateMissionOutcome();
+    } catch {
+      // Stage safety fallback
+    }
+    navigate('/debrief');
   };
 
   const decisionConsequences: Record<AnomalyDecision, { title: string; text: string; statImpact: string }> = {
@@ -154,7 +173,7 @@ export const AnomalyDetectedScreen: React.FC = () => {
               variant="amber"
               size="md"
               fullWidth
-              onClick={() => navigate('/debrief')}
+              onClick={handleProceedToDebrief}
               icon={<ArrowRight size={15} />}
               iconPosition="right"
               className="h-11 font-bold text-xs tracking-widest shadow-lg"

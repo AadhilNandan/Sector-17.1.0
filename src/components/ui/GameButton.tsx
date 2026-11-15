@@ -29,19 +29,19 @@ export const GameButton: React.FC<GameButtonProps> = ({
   ...props
 }) => {
   const sizeClasses: Record<GameButtonSize, string> = {
-    sm: 'text-xs px-3.5 py-1.5 gap-2 rounded-lg',
-    md: 'text-xs px-5 py-2.5 gap-2.5 rounded-lg',
-    lg: 'text-sm px-7 py-3.5 gap-3 rounded-lg font-semibold',
+    sm: 'text-xs px-3 py-1.5 gap-1.5 rounded-[2px]',
+    md: 'text-xs px-4 py-2 gap-2 rounded-[2px]',
+    lg: 'text-sm px-6 py-2.5 gap-2.5 rounded-[2px] font-semibold',
   };
 
   const variantClasses: Record<GameButtonVariant, string> = {
-    amber: 'btn-amber-gold text-[#05070B] font-bold',
+    amber: 'btn-amber-gold text-[#07090C] font-bold',
     glass: 'btn-glass-pill',
-    cyan: 'bg-[#35C6F4]/15 border border-[#35C6F4] text-[#35C6F4] hover:bg-[#35C6F4]/25 hover:border-[#7dd3fc] hover:shadow-[0_0_16px_rgba(53,198,244,0.3)] transition-all font-medium uppercase tracking-wider',
+    cyan: 'bg-[#151B22] border border-[#7FB7D4] text-[#7FB7D4] hover:bg-[#1C242D] hover:text-white transition-all font-medium uppercase tracking-wider rounded-[2px]',
     danger:
-      'bg-[#EF6464]/20 border border-[#EF6464]/60 text-red-100 hover:bg-[#EF6464]/30 hover:border-[#EF6464] hover:shadow-[0_0_16px_rgba(239,100,100,0.3)] transition-all font-medium uppercase tracking-wider',
+      'bg-[#151B22] border border-[#D8503F] text-[#D8503F] hover:bg-[#D8503F]/20 hover:text-red-200 transition-all font-medium uppercase tracking-wider rounded-[2px]',
     ghost:
-      'bg-transparent text-[#A5B1C2] hover:text-[#F1F5FA] hover:bg-white/5 border border-transparent transition-all uppercase tracking-wider',
+      'bg-transparent text-[#A9B0B5] hover:text-[#E6E2D6] hover:bg-[#1C242D] border border-transparent transition-all uppercase tracking-wider rounded-[2px]',
   };
 
   const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -65,7 +65,7 @@ export const GameButton: React.FC<GameButtonProps> = ({
   return (
     <button
       className={cn(
-        'inline-flex items-center justify-center select-none cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623] disabled:opacity-40 disabled:cursor-not-allowed transition-all duration-200',
+        'inline-flex items-center justify-center select-none cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#7FB7D4] disabled:opacity-40 disabled:cursor-not-allowed transition-all duration-150',
         sizeClasses[size],
         variantClasses[variant],
         fullWidth && 'w-full',

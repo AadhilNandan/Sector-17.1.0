@@ -42,7 +42,7 @@ import type {
   CommandPacket,
   TelemetryPacket,
 } from '../simulation/communications/types';
-import type { CampaignSnapshot } from '../campaign/campaignTypes';
+import type { CampaignSnapshot, CampaignStageId, CampaignStageStatus } from '../campaign/campaignTypes';
 import type { CampaignManager } from '../campaign/campaignManager';
 import type {
   NavigationSnapshot,
@@ -60,6 +60,15 @@ import type {
   ScienceAcquisitionResult,
   SurfaceMissionManager,
 } from '../simulation/surface';
+import type {
+  ComponentCategory,
+  SpacecraftPart,
+  LaunchVehicle,
+  SpacecraftConfig,
+  Mission,
+} from '../types/game';
+import type { SpacecraftValidationReport } from '../simulation/types';
+import type { SpacecraftMetrics } from '../simulation/engineering/spacecraftConfiguration';
 
 /**
  * Runtime lifecycle states governing the simulation execution orchestrator.
@@ -159,7 +168,42 @@ export interface SimulationSnapshot {
   readonly campaign?: Readonly<CampaignSnapshot>;
   readonly navigation?: Readonly<NavigationSnapshot>;
   readonly surface?: Readonly<SurfaceMissionSnapshot>;
+  readonly spacecraftConfig?: Readonly<SpacecraftConfig>;
+  readonly spacecraftMetrics?: Readonly<SpacecraftMetrics>;
+  readonly validationReport?: Readonly<SpacecraftValidationReport>;
+  readonly isReadinessCertified?: boolean;
+  readonly isLaunchAuthorized?: boolean;
+  readonly briefingAcknowledged?: boolean;
+  readonly selectedMissionId?: string;
+  readonly selectedMission?: Readonly<Mission>;
+  readonly missionEvaluation?: Readonly<MissionEvaluationReport>;
   readonly error?: string;
+}
+
+/**
+ * Authoritative Mission Evaluation generated at mission conclusion.
+ */
+export interface MissionEvaluationReport {
+  readonly outcome: 'FULL_SUCCESS' | 'PARTIAL_SUCCESS' | 'MISSION_FAILURE';
+  readonly finalScore: number;
+  readonly maxScore: number;
+  readonly objectiveCompletionPercent: number;
+  readonly resourceEfficiencyPercent: number;
+  readonly riskHandlingPercent: number;
+  readonly scientificValuePercent: number;
+  readonly discoveries: readonly string[];
+  readonly decisionSummary: string;
+  readonly scienceBytesReturnedToEarth: number;
+  readonly totalScienceBytesAcquired: number;
+  readonly evaluatedAtMET: number;
+  readonly completedObjectiveCount: number;
+  readonly totalObjectiveCount: number;
+  readonly propellantRemainingKg: number;
+  readonly propellantCapacityKg: number;
+  readonly radiationDoseRads: number;
+  readonly activeFaultCount: number;
+  readonly anomalyInvestigated: boolean;
+  readonly anomalyDecision?: 'analyze' | 'sample' | 'withdraw';
 }
 
 /**
@@ -177,6 +221,7 @@ export interface SimulationRuntimeConfig {
   autoGenerateGroundAcks?: boolean;
   powerConfig?: Partial<PowerBudgetInput>;
   thermalConfig?: Partial<ThermalModelInput>;
+  autoPersistCampaign?: boolean;
 }
 
 /**
@@ -245,6 +290,26 @@ export interface AuthoritativeRuntimeSnapshot {
   };
   readonly navigation?: NavigationSerializedState;
   readonly surface?: SurfaceSerializedState;
+  readonly prelaunch?: {
+    readonly selectedMissionId: string;
+    readonly briefingAcknowledged: boolean;
+    readonly spacecraftConfig: SpacecraftConfig;
+    readonly validationReport?: SpacecraftValidationReport;
+    readonly isReadinessCertified: boolean;
+    readonly readinessCertifiedAtMET?: number;
+    readonly isLaunchAuthorized: boolean;
+    readonly launchAuthorizedAtMET?: number;
+    readonly acknowledgedWarnings?: readonly string[];
+  };
+  readonly campaign?: {
+    readonly currentStageId: CampaignStageId;
+    readonly currentStageStatus: CampaignStageStatus;
+    readonly completedStageIds: readonly CampaignStageId[];
+    readonly stageHistory: readonly any[];
+    readonly processedEventIds: readonly string[];
+    readonly processedEventTypes: readonly string[];
+  };
+  readonly missionEvaluation?: MissionEvaluationReport;
 }
 
 /**
@@ -258,6 +323,24 @@ export interface RuntimeCommandInterface {
   advanceTime(seconds: number): Promise<FlightComputerStepReport>;
   clearError(): void;
   dispose(): void;
+  getSelectedMission(): Mission;
+  selectMission(missionId: string): { success: boolean; mission: Mission };
+  acknowledgeBriefing(): { success: boolean };
+  getSpacecraftConfig(): SpacecraftConfig;
+  setSpacecraftPart(category: ComponentCategory, part: SpacecraftPart): void;
+  setLaunchVehicle(vehicle: LaunchVehicle): void;
+  getSpacecraftMetrics(): SpacecraftMetrics;
+  getValidationReport(): SpacecraftValidationReport | undefined;
+  validateSpacecraftArchitecture(): SpacecraftValidationReport;
+  certifyMissionReadiness(options?: { acknowledgeWarnings?: boolean }): {
+    success: boolean;
+    reasons?: string[];
+    requiresWarningAcknowledgment?: boolean;
+    warnings?: string[];
+  };
+  authorizeLaunch(atMET?: number): { success: boolean; message: string };
+  executeLaunchSequence(): Promise<{ success: boolean; flightState: string; propellantConsumedKg: number; message: string }>;
+  abortLaunch(reason: string): { success: boolean; message: string };
   getAvailableDecisions(): readonly DecisionOption[];
   evaluateDecision(optionId: string): DecisionEvaluationReport;
   proposeDecision(optionId: string): DecisionRecord;
@@ -274,12 +357,23 @@ export interface RuntimeCommandInterface {
   getSurfaceMissionManager(): SurfaceMissionManager;
   validateNavigationManeuver(maneuverId: string): ManeuverValidationReport;
   executeNavigationManeuver(maneuverId: string): Promise<ManeuverExecutionResult>;
+  executeJupiterApproach(): Promise<ManeuverExecutionResult>;
   triggerReconnaissanceScan(): { success: boolean; bytesGenerated: number; reason?: string };
+  completeEuropaReconnaissance(): { success: boolean; message: string };
+  selectLandingSite(siteName?: string): { success: boolean; landingSite: string };
+  authorizeParkingOrbitAssumption(): { success: boolean; message: string };
+  executeLanderDeployment(): Promise<ManeuverExecutionResult>;
+  executeLanderPoweredDescent(): Promise<ManeuverExecutionResult>;
   deploySurfaceRover(): { success: boolean; message: string };
   executeRoverTraverse(targetX: number, targetY: number): TraverseExecutionResult;
   executeSurfaceScience(instrumentId: SurfaceInstrumentId): ScienceAcquisitionResult;
   transmitSurfaceDataToRelay(): { success: boolean; bytesUploaded: number; message: string };
   setRoverOperatingMode(mode: RoverOperatingMode): void;
+  queueAllStoredScienceForDownlink(): { queuedCount: number; totalBytes: number };
+  executeDsnDownlinkStep(durationSeconds?: number): { success: boolean; bytesTransferred: number; newlyReceivedCount: number };
+  executeAnomalyDecision(decision: 'analyze' | 'sample' | 'withdraw'): { success: boolean; decision: string };
+  evaluateMissionOutcome(): { success: boolean; report: MissionEvaluationReport };
+  archiveMissionDebrief(): { success: boolean; message: string };
   exportSaveSnapshot(): AuthoritativeRuntimeSnapshot;
   restoreSaveSnapshot(snapshot: AuthoritativeRuntimeSnapshot): void;
 }

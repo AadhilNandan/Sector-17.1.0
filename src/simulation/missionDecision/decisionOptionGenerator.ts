@@ -37,10 +37,16 @@ export class DecisionOptionGenerator {
     const anomalyReports = evidenceManager.getEvidenceByType('ANOMALY_REPORT');
     const hasLanderSubsystem = snapshot?.subsystemStatuses['LANDER_ROVER'] !== undefined;
 
+    // Pre-launch campaign stages: in-flight science surveys and surface lander descents are strictly suppressed.
+    const isPrelaunch =
+      snapshot?.campaignStageId === 'LAUNCH_AUTHORIZATION' ||
+      snapshot?.campaignStageId === 'MISSION_READINESS' ||
+      snapshot?.campaignStageId === 'SPACECRAFT_DESIGN';
+
     // 1. CONTINUE_INVESTIGATION
-    // Supported if science subsystem is not faulted
+    // Supported if science subsystem is not faulted AND not in pre-launch stage
     const scienceStatus = snapshot?.subsystemStatuses['SCIENCE'];
-    if (scienceStatus !== 'FAULT') {
+    if (scienceStatus !== 'FAULT' && !isPrelaunch) {
       const req: DecisionResourceRequirements = {
         estimatedPowerWatts: 150.0,
         estimatedDurationSeconds: 1200.0,
@@ -102,8 +108,8 @@ export class DecisionOptionGenerator {
     }
 
     // 3. PRESERVE_SPACECRAFT
-    // Always an available candidate to protect safety margins
-    {
+    // Available during in-flight operations to protect safety margins (suppressed pre-launch)
+    if (!isPrelaunch) {
       const req: DecisionResourceRequirements = {
         estimatedPowerWatts: -80.0, // Load shedding
         estimatedDurationSeconds: 600.0,
@@ -129,8 +135,8 @@ export class DecisionOptionGenerator {
     }
 
     // 4. TRANSMIT_FINDINGS
-    // Generated if science products or anomalies exist to downlink
-    if (scienceProducts.length > 0 || anomalyReports.length > 0) {
+    // Generated if science products or anomalies exist to downlink AND not prelaunch
+    if ((scienceProducts.length > 0 || anomalyReports.length > 0) && !isPrelaunch) {
       const req: DecisionResourceRequirements = {
         estimatedPowerWatts: 120.0,
         estimatedDurationSeconds: 900.0,
@@ -160,8 +166,22 @@ export class DecisionOptionGenerator {
     }
 
     // 5. DEPLOY_LANDER
-    // Only generated if LANDER_ROVER subsystem is architecturally present on spacecraft
-    if (hasLanderSubsystem) {
+    // Only generated if LANDER_ROVER subsystem is architecturally present AND
+    // mission has reached Europa reconnaissance or surface operations
+    const isLanderStage =
+      snapshot?.campaignStageId === 'EUROPA_RECONNAISSANCE' ||
+      snapshot?.campaignStageId === 'SURFACE_MISSION_PREPARATION' ||
+      snapshot?.campaignStageId === 'LANDER_DEPLOYMENT';
+    const isLanderPhase =
+      snapshot?.navigationPhase === 'EUROPA_RECONNAISSANCE' ||
+      snapshot?.navigationPhase === 'SURFACE_OPERATIONS';
+    const isLanderStageOrPhase = snapshot?.campaignStageId
+      ? isLanderStage
+      : snapshot?.navigationPhase
+      ? isLanderPhase
+      : snapshot?.flightState === 'ACTIVE';
+
+    if (hasLanderSubsystem && isLanderStageOrPhase) {
       const req: DecisionResourceRequirements = {
         estimatedPowerWatts: 300.0,
         estimatedPropellantKg: 25.0,
@@ -229,7 +249,38 @@ export class DecisionOptionGenerator {
       }
     }
 
-    // 6. ABORT_OR_SUSPEND
+    // 6. LAUNCH_AUTHORIZATION
+    // Generated when campaign is in Stage 5 (LAUNCH_AUTHORIZATION) or readiness has been certified
+    const isLaunchAuthEligible =
+      snapshot?.campaignStageId === 'LAUNCH_AUTHORIZATION' ||
+      (snapshot?.readinessCertified === true &&
+        (snapshot?.flightState === 'STANDBY' || snapshot?.flightState === 'INITIALIZED'));
+
+    if (isLaunchAuthEligible) {
+      const launchReq: DecisionResourceRequirements = {
+        requiredSubsystems: ['EPS', 'COMMUNICATIONS', 'PROPULSION'],
+        requiresActiveCommWindow: false,
+      };
+
+      const launchRisk = this.riskEngine.evaluateRisk(launchReq, snapshot, currentMET);
+
+      options.push({
+        id: `opt-launch-authorization-${currentMET}`,
+        category: 'LAUNCH_AUTHORIZATION',
+        title: 'Flight Director Go/No-Go Poll: Authorize Launch Sequence',
+        description:
+          'Conduct formal operational poll across GNC, Propulsion, EPS, Thermal, Communications, and Ground Station consoles. Authorize Expedition-V AETHON planetary escape launch countdown.',
+        evidenceReferences: [],
+        prerequisites: [],
+        resourceRequirements: launchReq,
+        riskAssessment: launchRisk,
+        expirationMET: currentMET + 1800, // 30-minute operational window
+        commandTypeToDispatch: 'AUTHORIZE_LAUNCH',
+        commandPayload: { confirmed: true, destination: 'Europa' },
+      });
+    }
+
+    // 7. ABORT_OR_SUSPEND
     // Safety action available at all times
     {
       const req: DecisionResourceRequirements = {

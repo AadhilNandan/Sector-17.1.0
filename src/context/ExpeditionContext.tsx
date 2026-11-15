@@ -1,4 +1,5 @@
-import React, { createContext, useContext, useState, useMemo } from 'react';
+import React, { createContext, useContext, useState, useMemo, useEffect } from 'react';
+import { SimulationContext } from '../runtime/SimulationContext';
 import type {
   Mission,
   ComponentCategory,
@@ -64,12 +65,23 @@ interface ExpeditionContextType {
 const ExpeditionContext = createContext<ExpeditionContextType | undefined>(undefined);
 
 export const ExpeditionProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const runtime = useContext(SimulationContext);
+
   // 1. Mission selection
   const [currentMission, setCurrentMission] = useState<Mission>(AVAILABLE_MISSIONS[0]);
 
   const selectMission = (missionId: string) => {
     const found = AVAILABLE_MISSIONS.find((m) => m.id === missionId && !m.locked);
-    if (found) setCurrentMission(found);
+    if (found) {
+      setCurrentMission(found);
+      if (runtime && typeof runtime.selectMission === 'function') {
+        try {
+          runtime.selectMission(missionId);
+        } catch {
+          // Runtime state guard
+        }
+      }
+    }
   };
 
   // 2. Spacecraft configuration
@@ -87,12 +99,40 @@ export const ExpeditionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const [launchVehicle, setLaunchVehicle] = useState<LaunchVehicle>(LAUNCH_VEHICLES[0]); // Atlas V (28%)
 
+  useEffect(() => {
+    if (runtime && typeof runtime.getSpacecraftConfig === 'function') {
+      try {
+        const config = runtime.getSpacecraftConfig();
+        if (config?.parts) setParts(config.parts);
+        if (config?.launchVehicle) setLaunchVehicle(config.launchVehicle);
+        const mission = runtime.getSelectedMission?.();
+        if (mission) setCurrentMission(mission);
+      } catch {
+        // Fallback
+      }
+    }
+  }, [runtime]);
+
   const selectPart = (category: ComponentCategory, part: SpacecraftPart) => {
     setParts((prev) => ({ ...prev, [category]: part }));
+    if (runtime && typeof runtime.setSpacecraftPart === 'function') {
+      try {
+        runtime.setSpacecraftPart(category, part);
+      } catch {
+        // Fallback
+      }
+    }
   };
 
   const selectLaunchVehicle = (vehicle: LaunchVehicle) => {
     setLaunchVehicle(vehicle);
+    if (runtime && typeof runtime.setLaunchVehicle === 'function') {
+      try {
+        runtime.setLaunchVehicle(vehicle);
+      } catch {
+        // Fallback
+      }
+    }
   };
 
   // Derived stats

@@ -104,12 +104,12 @@ export class CampaignPersistenceEngine {
   }
 
   /**
-   * Saves campaign data to local persistence.
+   * Saves campaign data synchronously to local persistence.
    */
-  public async saveCampaign(saveData: CampaignSaveData): Promise<boolean> {
+  public saveCampaignSync(saveData: CampaignSaveData): boolean {
     const validation = this.validateSaveData(saveData);
     if (!validation.isValid) {
-      throw new Error(`CampaignPersistenceEngine.saveCampaign: Cannot save invalid data: ${validation.errors.join('; ')}`);
+      throw new Error(`CampaignPersistenceEngine.saveCampaignSync: Cannot save invalid data: ${validation.errors.join('; ')}`);
     }
 
     const jsonString = JSON.stringify(saveData);
@@ -131,9 +131,16 @@ export class CampaignPersistenceEngine {
   }
 
   /**
-   * Loads campaign save data from persistence.
+   * Saves campaign data to local persistence (async wrapper for compatibility).
    */
-  public async loadCampaign(campaignId: string): Promise<CampaignSaveData | null> {
+  public async saveCampaign(saveData: CampaignSaveData): Promise<boolean> {
+    return this.saveCampaignSync(saveData);
+  }
+
+  /**
+   * Loads campaign save data synchronously from persistence.
+   */
+  public loadCampaignSync(campaignId: string): CampaignSaveData | null {
     if (!campaignId || typeof campaignId !== 'string') {
       return null;
     }
@@ -164,18 +171,25 @@ export class CampaignPersistenceEngine {
       parsed = JSON.parse(rawJson);
     } catch (parseErr: any) {
       throw new Error(
-        `CampaignPersistenceEngine.loadCampaign: Corrupted JSON save data for campaign '${campaignId}': ${parseErr.message}`
+        `CampaignPersistenceEngine.loadCampaignSync: Corrupted JSON save data for campaign '${campaignId}': ${parseErr.message}`
       );
     }
 
     const validation = this.validateSaveData(parsed);
     if (!validation.isValid) {
       throw new Error(
-        `CampaignPersistenceEngine.loadCampaign: Save data failed validation: ${validation.errors.join('; ')}`
+        `CampaignPersistenceEngine.loadCampaignSync: Save data failed validation: ${validation.errors.join('; ')}`
       );
     }
 
     return parsed as CampaignSaveData;
+  }
+
+  /**
+   * Loads campaign save data from persistence (async wrapper for compatibility).
+   */
+  public async loadCampaign(campaignId: string): Promise<CampaignSaveData | null> {
+    return this.loadCampaignSync(campaignId);
   }
 
   /**

@@ -42,43 +42,41 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       {/* Backdrop */}
       <div
-        className="fixed inset-0 bg-black/80 backdrop-blur-md transition-opacity"
+        className="fixed inset-0 bg-[#07090C]/85 transition-opacity"
         onClick={onClose}
       />
 
       {/* Modal Dialog */}
       <div
         className={cn(
-          'relative w-full glass-panel rounded-xl border border-white/15 z-10 overflow-hidden shadow-2xl',
+          'relative w-full aerospace-panel-raised rounded-[2px] border border-[#2B3642] z-10 overflow-hidden shadow-2xl',
           maxWidthClasses[maxWidth]
         )}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-white/10 bg-[#060a14]/60">
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#2B3642] bg-[#0D1116]">
           <div>
-            <h3 className="font-sans text-sm font-semibold tracking-wider uppercase text-slate-100">
+            <h3 className="font-display text-sm font-semibold tracking-wider uppercase text-[#E6E2D6]">
               {title}
             </h3>
             {subtitle && (
-              <p className="font-mono text-[11px] text-slate-400 mt-0.5">{subtitle}</p>
+              <p className="font-mono text-[10px] text-[#A9B0B5] mt-0.5 tracking-wide">{subtitle}</p>
             )}
           </div>
-
           <button
-            type="button"
             onClick={onClose}
-            className="text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-white/10 transition-colors"
+            className="p-1 rounded-[2px] text-[#A9B0B5] hover:text-[#E6E2D6] hover:bg-[#151B22] transition-colors"
           >
-            <X size={18} />
+            <X size={16} />
           </button>
         </div>
 
-        {/* Body */}
-        <div className="p-6 max-h-[75vh] overflow-y-auto">{children}</div>
+        {/* Content Body */}
+        <div className="p-5">{children}</div>
 
-        {/* Footer */}
+        {/* Footer Actions */}
         {footer && (
-          <div className="flex items-center justify-end gap-3 px-6 py-4 border-t border-white/10 bg-[#060a14]/60">
+          <div className="flex items-center justify-end gap-3 px-5 py-3 border-t border-[#2B3642] bg-[#0D1116]">
             {footer}
           </div>
         )}
@@ -86,4 +84,3 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
     </div>
   );
 };
-

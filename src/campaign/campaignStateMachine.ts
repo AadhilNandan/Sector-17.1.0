@@ -113,10 +113,29 @@ export class CampaignStateMachine {
       return { valid: true };
     }
 
-    // 2. Pre-launch redesign rollback (e.g. from ENGINEERING_VALIDATION or MISSION_READINESS back to SPACECRAFT_DESIGN)
+    // 2. Direct transition to MISSION_DEBRIEF from flight operations (skipping surface/anomaly per Phase 7.5 directive)
+    if (
+      toStageId === 'MISSION_DEBRIEF' &&
+      (this.currentStageId === 'LAUNCH' ||
+        this.currentStageId === 'INTERPLANETARY_CRUISE' ||
+        this.currentStageId === 'JUPITER_ARRIVAL' ||
+        this.currentStageId === 'EUROPA_RECONNAISSANCE' ||
+        this.currentStageId === 'SURFACE_MISSION_PREPARATION' ||
+        this.currentStageId === 'LANDER_DEPLOYMENT' ||
+        this.currentStageId === 'SURFACE_OPERATIONS' ||
+        this.currentStageId === 'ANOMALY_INVESTIGATION' ||
+        this.currentStageId === 'FINAL_DATA_TRANSMISSION' ||
+        this.currentStageId === 'MISSION_EVALUATION')
+    ) {
+      return { valid: true };
+    }
+
+    // 3. Pre-launch redesign rollback (e.g. from ENGINEERING_VALIDATION, MISSION_READINESS, or LAUNCH_AUTHORIZATION back to SPACECRAFT_DESIGN)
     if (
       toStageId === 'SPACECRAFT_DESIGN' &&
-      (this.currentStageId === 'ENGINEERING_VALIDATION' || this.currentStageId === 'MISSION_READINESS')
+      (this.currentStageId === 'ENGINEERING_VALIDATION' ||
+        this.currentStageId === 'MISSION_READINESS' ||
+        this.currentStageId === 'LAUNCH_AUTHORIZATION')
     ) {
       return { valid: true };
     }
@@ -180,7 +199,9 @@ export class CampaignStateMachine {
         this.completedStages.delete(CAMPAIGN_STAGES_SEQUENCE[i]);
       }
     } else if (options?.markCompleted !== false) {
-      this.completedStages.add(fromStage);
+      for (let i = fromIndex; i < targetIndex; i++) {
+        this.completedStages.add(CAMPAIGN_STAGES_SEQUENCE[i]);
+      }
     }
 
     // Advance state

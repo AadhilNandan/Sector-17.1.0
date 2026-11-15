@@ -176,7 +176,13 @@ export function useNavigation() {
     lastValidationReport: navigation?.lastValidationReport,
     validateManeuver: (id: string) => runtime.validateNavigationManeuver(id),
     executeManeuver: (id: string) => runtime.executeNavigationManeuver(id),
+    executeJupiterApproach: () => runtime.executeJupiterApproach(),
     triggerReconnaissanceScan: () => runtime.triggerReconnaissanceScan(),
+    completeEuropaReconnaissance: () => runtime.completeEuropaReconnaissance(),
+    selectLandingSite: (site?: string) => runtime.selectLandingSite(site),
+    authorizeParkingOrbitAssumption: () => runtime.authorizeParkingOrbitAssumption(),
+    executeLanderDeployment: () => runtime.executeLanderDeployment(),
+    executeLanderPoweredDescent: () => runtime.executeLanderPoweredDescent(),
   };
 }
 
@@ -205,6 +211,37 @@ export function useSurfaceMission() {
     executeScience: (instId: any) => runtime.executeSurfaceScience(instId),
     transmitDataToRelay: () => runtime.transmitSurfaceDataToRelay(),
     setOperatingMode: (mode: any) => runtime.setRoverOperatingMode(mode),
+  };
+}
+
+/**
+ * Convenience hook for deep space communications, onboard storage, and DSN downlink.
+ */
+export function useCommunications() {
+  const runtime = useSimulationRuntime();
+  const comm = useSimulationSnapshot((s) => s.communications);
+  const storage = useSimulationSnapshot((s) => s.storage);
+
+  return {
+    comm,
+    storage,
+    queueAllStoredScienceForDownlink: () => runtime.queueAllStoredScienceForDownlink(),
+    executeDsnDownlinkStep: (durationSeconds?: number) => runtime.executeDsnDownlinkStep(durationSeconds),
+  };
+}
+
+/**
+ * Convenience hook for mission debrief, evaluation, and anomaly decisions.
+ */
+export function useDebrief() {
+  const runtime = useSimulationRuntime();
+  const evaluation = useSimulationSnapshot((s) => s.missionEvaluation);
+
+  return {
+    evaluation,
+    evaluateMissionOutcome: () => runtime.evaluateMissionOutcome(),
+    archiveMissionDebrief: () => runtime.archiveMissionDebrief(),
+    executeAnomalyDecision: (decision: 'analyze' | 'sample' | 'withdraw') => runtime.executeAnomalyDecision(decision),
   };
 }
 

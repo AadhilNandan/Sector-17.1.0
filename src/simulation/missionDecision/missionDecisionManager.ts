@@ -118,6 +118,10 @@ export class MissionDecisionManager {
     this.campaignManager = campaignManager;
   }
 
+  public attachRuntime(runtime: any): void {
+    this.executor.attachDependencies({ runtime });
+  }
+
   /* -------------------------------------------------------------------------- */
   /* Evidence & Telemetry Synchronization                                       */
   /* -------------------------------------------------------------------------- */
@@ -145,6 +149,8 @@ export class MissionDecisionManager {
         parkingOrbitPrerequisiteMet: parkingAuth,
         navigationPhase: navPhase,
         campaignStageId: campStage,
+        readinessCertified: existing?.readinessCertified,
+        engineeringValidationStatus: existing?.engineeringValidationStatus,
       };
       this.evidenceManager.ingestEngineeringSnapshot(emptySnapshot);
       return emptySnapshot;
@@ -192,6 +198,8 @@ export class MissionDecisionManager {
       parkingOrbitPrerequisiteMet: parkingAuth,
       navigationPhase: navPhase,
       campaignStageId: campStage,
+      readinessCertified: existing?.readinessCertified,
+      engineeringValidationStatus: existing?.engineeringValidationStatus,
     };
 
     this.evidenceManager.ingestEngineeringSnapshot(snapshot);
@@ -242,7 +250,21 @@ export class MissionDecisionManager {
       }
     }
 
-    return options;
+    const activeRecords = this.historyTracker.getAllRecords();
+    const activeOrResolvedIds = new Set(activeRecords.map((r) => r.decisionId));
+    const activeOrResolvedCategories = new Set(
+      activeRecords
+        .filter((r) => r.status === 'PROPOSED' || r.status === 'APPROVED' || r.status === 'EXECUTED')
+        .map((r) => r.option.category)
+    );
+
+    return options.filter((opt) => {
+      if (activeOrResolvedIds.has(opt.id)) return false;
+      if (opt.category === 'LAUNCH_AUTHORIZATION' && activeOrResolvedCategories.has('LAUNCH_AUTHORIZATION')) {
+        return false;
+      }
+      return true;
+    });
   }
 
   /**

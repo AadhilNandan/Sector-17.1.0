@@ -89,6 +89,19 @@ export function getDefaultManeuverCatalog(): ManeuverPlan[] {
       AETHON_MAIN_ENGINE_THRUST_NEWTONS
     ),
     createManeuverPlan(
+      'mnv-approach-01',
+      'JUPITER_APPROACH',
+      'Jupiter Hill Sphere Ingress & Hyperbolic Approach',
+      'Enter Jupiter gravitational sphere of influence, transition to Jovian coordinate frame, and establish perijove hyperbolic approach trajectory.',
+      'JUPITER',
+      0.0,
+      101_800_000, // MET = ~1,178 days
+      AETHON_DRY_MASS_KG,
+      2_425,
+      AETHON_MAIN_ENGINE_ISP_SECONDS,
+      AETHON_MAIN_ENGINE_THRUST_NEWTONS
+    ),
+    createManeuverPlan(
       'mnv-joi-01',
       'JUPITER_ORBIT_INSERTION',
       'Jovian Orbit Insertion (JOI)',

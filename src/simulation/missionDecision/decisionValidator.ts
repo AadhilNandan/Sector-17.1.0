@@ -111,6 +111,60 @@ export class DecisionValidator {
       );
     }
 
+    if (option.category === 'LAUNCH_AUTHORIZATION') {
+      if (snap.readinessCertified !== true) {
+        constraintViolations.push('Mission flight readiness certification has not been certified.');
+      }
+      if (snap.engineeringValidationStatus === 'FAIL') {
+        constraintViolations.push('Spacecraft engineering architecture validation in FAIL status.');
+      }
+      if (snap.engineeringValidationStatus === 'INCOMPLETE') {
+        constraintViolations.push('Spacecraft engineering architecture validation is INCOMPLETE. Required subsystems missing.');
+      }
+      if (!snap.engineeringValidationStatus) {
+        constraintViolations.push('Spacecraft engineering architecture validation report is missing.');
+      }
+      if (snap.criticalFaultCount > 0) {
+        constraintViolations.push(`Active critical faults present (${snap.criticalFaultCount}). Launch prohibited.`);
+      }
+      if (snap.campaignStageId && snap.campaignStageId !== 'LAUNCH_AUTHORIZATION' && snap.campaignStageId !== 'MISSION_READINESS') {
+        constraintViolations.push(`Launch authorization cannot be granted in campaign stage '${snap.campaignStageId}'. Expected 'LAUNCH_AUTHORIZATION'.`);
+      }
+    }
+
+    if (option.category === 'DEPLOY_LANDER') {
+      const isLanderStage =
+        snap.campaignStageId === 'SURFACE_MISSION_PREPARATION' ||
+        snap.campaignStageId === 'LANDER_DEPLOYMENT' ||
+        snap.campaignStageId === 'EUROPA_RECONNAISSANCE';
+      const isLanderPhase =
+        snap.navigationPhase === 'EUROPA_RECONNAISSANCE' ||
+        snap.navigationPhase === 'SURFACE_OPERATIONS';
+
+      if (snap.campaignStageId && !isLanderStage) {
+        constraintViolations.push(
+          `Surface lander descent cannot be authorized in campaign stage '${snap.campaignStageId}'. Requires Europa reconnaissance.`
+        );
+      } else if (!snap.campaignStageId && snap.navigationPhase && !isLanderPhase) {
+        constraintViolations.push(
+          `Surface lander descent cannot be authorized in navigation phase '${snap.navigationPhase}'. Requires Europa reconnaissance.`
+        );
+      }
+    }
+
+    if (option.category === 'CONTINUE_INVESTIGATION' || option.category === 'PRIORITIZE_ANOMALY') {
+      const isPrelaunchStage =
+        snap.campaignStageId === 'SPACECRAFT_DESIGN' ||
+        snap.campaignStageId === 'MISSION_READINESS' ||
+        snap.campaignStageId === 'LAUNCH_AUTHORIZATION';
+
+      if (isPrelaunchStage) {
+        constraintViolations.push(
+          `Science investigation operations cannot be authorized prior to orbital launch (Current stage: ${snap.campaignStageId}).`
+        );
+      }
+    }
+
     if (
       (snap.flightState === 'SAFE_MODE' || snap.flightState === 'PRELAUNCH_HOLD') &&
       option.category !== 'ABORT_OR_SUSPEND'

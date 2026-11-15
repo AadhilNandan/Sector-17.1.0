@@ -80,15 +80,19 @@ export const NavigationPanel: React.FC = () => {
             </span>
           </div>
           <div>
-            Periapsis:{' '}
+            {currentPhase === 'HELIOCENTRIC_CRUISE' ? 'Perihelion:' : 'Periapsis:'}{' '}
             <span className="text-white font-bold">
-              {((currentOrbit?.periapsisRadiusMetres ?? 0) / 1e6).toFixed(1)} Mm
+              {currentPhase === 'HELIOCENTRIC_CRUISE'
+                ? `${((currentOrbit?.periapsisRadiusMetres ?? 0) / 1.495978707e11).toFixed(2)} AU`
+                : `${((currentOrbit?.periapsisRadiusMetres ?? 0) / 1e6).toFixed(1)} Mm`}
             </span>
           </div>
           <div>
-            Apoapsis:{' '}
+            {currentPhase === 'HELIOCENTRIC_CRUISE' ? 'Aphelion:' : 'Apoapsis:'}{' '}
             <span className="text-white font-bold">
-              {((currentOrbit?.apoapsisRadiusMetres ?? 0) / 1e6).toFixed(1)} Mm
+              {currentPhase === 'HELIOCENTRIC_CRUISE'
+                ? `${((currentOrbit?.apoapsisRadiusMetres ?? 0) / 1.495978707e11).toFixed(2)} AU`
+                : `${((currentOrbit?.apoapsisRadiusMetres ?? 0) / 1e6).toFixed(1)} Mm`}
             </span>
           </div>
         </div>

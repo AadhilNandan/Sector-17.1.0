@@ -33,6 +33,7 @@ describe('Phase 6.2 Live Mission Dashboard Verification', () => {
 
   beforeEach(() => {
     SimulationRuntime.resetAll();
+    SimulationRuntime.getOrCreate(TEST_CAMPAIGN, { initialState: 'ACTIVE' });
   });
 
   afterEach(() => {
