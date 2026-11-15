@@ -171,7 +171,15 @@ export class CampaignStateMachine {
       }
     }
 
-    if (options?.markCompleted !== false) {
+    const fromIndex = CAMPAIGN_STAGES_SEQUENCE.indexOf(fromStage);
+    const targetIndex = CAMPAIGN_STAGES_SEQUENCE.indexOf(toStageId);
+
+    if (targetIndex < fromIndex) {
+      // Rollback transition (e.g. pre-launch redesign): invalidate and prune target and subsequent stages
+      for (let i = targetIndex; i < CAMPAIGN_STAGES_SEQUENCE.length; i++) {
+        this.completedStages.delete(CAMPAIGN_STAGES_SEQUENCE[i]);
+      }
+    } else if (options?.markCompleted !== false) {
       this.completedStages.add(fromStage);
     }
 

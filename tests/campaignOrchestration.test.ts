@@ -482,18 +482,35 @@ describe('Campaign Progression & Mission Orchestration', () => {
   /* -------------------------------------------------------------------------- */
   /* 16. Route Navigation Gating                                                */
   /* -------------------------------------------------------------------------- */
-  it('16. enforces route stage gating while keeping diagnostic screens accessible', () => {
-    // Universal diagnostic screens are always permitted
+  it('16. enforces route stage gating while keeping universal screens accessible', () => {
+    // Universal screens are always permitted at Stage 0 (CAMPAIGN_INTRO)
     expect(manager.canAccessRoute('/').allowed).toBe(true);
-    expect(manager.canAccessRoute('/operations').allowed).toBe(true);
-    expect(manager.canAccessRoute('/decisions').allowed).toBe(true);
-    expect(manager.canAccessRoute('/workshop').allowed).toBe(true);
-    expect(manager.canAccessRoute('/trajectory').allowed).toBe(true);
+    expect(manager.canAccessRoute('/campaign').allowed).toBe(true);
 
-    // Stage-restricted routes are blocked prior to their phase
+    // Stage-restricted routes are blocked prior to their required phase
+    expect(manager.canAccessRoute('/missions').allowed).toBe(false);
+    expect(manager.canAccessRoute('/missions').reason).toContain('acknowledging the expedition briefing directive');
+
+    expect(manager.canAccessRoute('/workshop').allowed).toBe(false);
+    expect(manager.canAccessRoute('/workshop').reason).toContain('Spacecraft workshop requires selecting');
+
+    expect(manager.canAccessRoute('/trajectory').allowed).toBe(false);
+    expect(manager.canAccessRoute('/trajectory').reason).toContain('Trajectory planning requires completing');
+
+    expect(manager.canAccessRoute('/decisions').allowed).toBe(false);
+    expect(manager.canAccessRoute('/decisions').reason).toContain('Mission decision console requires completing');
+
+    expect(manager.canAccessRoute('/operations').allowed).toBe(false);
+    expect(manager.canAccessRoute('/operations').reason).toContain('Mission operations telemetry is locked');
+
     expect(manager.canAccessRoute('/surface').allowed).toBe(false);
+    expect(manager.canAccessRoute('/surface').reason).toContain('Surface exploration telemetry is unavailable');
+
     expect(manager.canAccessRoute('/anomaly').allowed).toBe(false);
+    expect(manager.canAccessRoute('/anomaly').reason).toContain('Subsurface anomaly workspace requires');
+
     expect(manager.canAccessRoute('/debrief').allowed).toBe(false);
+    expect(manager.canAccessRoute('/debrief').reason).toContain('Mission debrief is locked');
   });
 
   /* -------------------------------------------------------------------------- */

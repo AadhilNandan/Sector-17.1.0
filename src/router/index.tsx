@@ -18,23 +18,43 @@ export const router = createBrowserRouter([
   },
   {
     path: '/missions',
-    element: <MissionSelectionScreen />,
+    element: (
+      <CampaignRouteGuard>
+        <MissionSelectionScreen />
+      </CampaignRouteGuard>
+    ),
   },
   {
     path: '/workshop',
-    element: <SpacecraftWorkshopScreen />,
+    element: (
+      <CampaignRouteGuard>
+        <SpacecraftWorkshopScreen />
+      </CampaignRouteGuard>
+    ),
   },
   {
     path: '/trajectory',
-    element: <TrajectoryPlannerScreen />,
+    element: (
+      <CampaignRouteGuard>
+        <TrajectoryPlannerScreen />
+      </CampaignRouteGuard>
+    ),
   },
   {
     path: '/operations',
-    element: <MissionOperationsScreen />,
+    element: (
+      <CampaignRouteGuard>
+        <MissionOperationsScreen />
+      </CampaignRouteGuard>
+    ),
   },
   {
     path: '/decisions',
-    element: <MissionDecisionScreen />,
+    element: (
+      <CampaignRouteGuard>
+        <MissionDecisionScreen />
+      </CampaignRouteGuard>
+    ),
   },
   {
     path: '/campaign',

@@ -279,46 +279,106 @@ export class CampaignManager {
 
   /**
    * Checks whether the player is permitted to access a given screen route.
-   * Distinguishes diagnostic/viewing access from stage skipping.
+   * Strictly enforces campaign stage gating while preserving universal access
+   * to main menu and campaign overview.
    */
   public canAccessRoute(routePath: string): { allowed: boolean; reason?: string } {
-    // Diagnostic & universal screens are always accessible for situational awareness
-    const openRoutes = ['/', '/operations', '/decisions', '/trajectory', '/workshop'];
-    if (openRoutes.includes(routePath)) {
+    // Universal routes: Main Menu and Campaign Overview are always accessible
+    if (routePath === '/' || routePath === '/campaign') {
       return { allowed: true };
     }
 
-    // Stage-specific routes require reaching or passing their operational phase
-    const currentIdx = CAMPAIGN_STAGES_SEQUENCE.indexOf(this.getCurrentStageId());
+    const currentStageId = this.getCurrentStageId();
+    const currentIdx = CAMPAIGN_STAGES_SEQUENCE.indexOf(currentStageId);
+    const completedStages = this.stateMachine.getCompletedStages();
+    const isFailed = this.stateMachine.getStatus() === 'FAILED';
 
-    if (routePath === '/surface') {
-      const surfIdx = CAMPAIGN_STAGES_SEQUENCE.indexOf('SURFACE_OPERATIONS');
-      if (currentIdx < surfIdx && !this.stateMachine.getCompletedStages().includes('LANDER_DEPLOYMENT')) {
+    if (routePath === '/missions') {
+      const minIdx = CAMPAIGN_STAGES_SEQUENCE.indexOf('MISSION_SELECTION');
+      if (currentIdx < minIdx && !completedStages.includes('CAMPAIGN_INTRO')) {
         return {
           allowed: false,
-          reason: "Surface exploration telemetry is unavailable until lander deployment is confirmed.",
+          reason: 'Mission selection requires acknowledging the expedition briefing directive.',
         };
       }
+      return { allowed: true };
+    }
+
+    if (routePath === '/workshop') {
+      const minIdx = CAMPAIGN_STAGES_SEQUENCE.indexOf('SPACECRAFT_DESIGN');
+      if (currentIdx < minIdx && !completedStages.includes('MISSION_SELECTION')) {
+        return {
+          allowed: false,
+          reason: 'Spacecraft workshop requires selecting and confirming the mission target.',
+        };
+      }
+      return { allowed: true };
+    }
+
+    if (routePath === '/trajectory') {
+      const minIdx = CAMPAIGN_STAGES_SEQUENCE.indexOf('MISSION_READINESS');
+      if (currentIdx < minIdx && !completedStages.includes('ENGINEERING_VALIDATION')) {
+        return {
+          allowed: false,
+          reason: 'Trajectory planning requires completing spacecraft engineering validation.',
+        };
+      }
+      return { allowed: true };
+    }
+
+    if (routePath === '/decisions') {
+      const minIdx = CAMPAIGN_STAGES_SEQUENCE.indexOf('LAUNCH_AUTHORIZATION');
+      if (currentIdx < minIdx && !completedStages.includes('MISSION_READINESS')) {
+        return {
+          allowed: false,
+          reason: 'Mission decision console requires completing flight readiness certification.',
+        };
+      }
+      return { allowed: true };
+    }
+
+    if (routePath === '/operations') {
+      const minIdx = CAMPAIGN_STAGES_SEQUENCE.indexOf('LAUNCH');
+      if (currentIdx < minIdx && !completedStages.includes('LAUNCH_AUTHORIZATION')) {
+        return {
+          allowed: false,
+          reason: 'Mission operations telemetry is locked until launch authorization is granted.',
+        };
+      }
+      return { allowed: true };
+    }
+
+    if (routePath === '/surface') {
+      const minIdx = CAMPAIGN_STAGES_SEQUENCE.indexOf('SURFACE_OPERATIONS');
+      if (currentIdx < minIdx && !completedStages.includes('LANDER_DEPLOYMENT')) {
+        return {
+          allowed: false,
+          reason: 'Surface exploration telemetry is unavailable until lander deployment is confirmed.',
+        };
+      }
+      return { allowed: true };
     }
 
     if (routePath === '/anomaly') {
-      const anomIdx = CAMPAIGN_STAGES_SEQUENCE.indexOf('ANOMALY_INVESTIGATION');
-      if (currentIdx < anomIdx && !this.stateMachine.getCompletedStages().includes('SURFACE_OPERATIONS')) {
+      const minIdx = CAMPAIGN_STAGES_SEQUENCE.indexOf('ANOMALY_INVESTIGATION');
+      if (currentIdx < minIdx && !completedStages.includes('SURFACE_OPERATIONS')) {
         return {
           allowed: false,
-          reason: "Subsurface anomaly workspace requires surface reconnaissance evidence.",
+          reason: 'Subsurface anomaly workspace requires surface reconnaissance evidence.',
         };
       }
+      return { allowed: true };
     }
 
     if (routePath === '/debrief') {
-      const debriefIdx = CAMPAIGN_STAGES_SEQUENCE.indexOf('MISSION_DEBRIEF');
-      if (currentIdx < debriefIdx && !this.stateMachine.getCompletedStages().includes('FINAL_DATA_TRANSMISSION')) {
+      const minIdx = CAMPAIGN_STAGES_SEQUENCE.indexOf('MISSION_DEBRIEF');
+      if (currentIdx < minIdx && !isFailed) {
         return {
           allowed: false,
-          reason: "Mission debrief is locked until final science data transmission concludes.",
+          reason: 'Mission debrief is locked until final science data transmission concludes or mission ends.',
         };
       }
+      return { allowed: true };
     }
 
     return { allowed: true };

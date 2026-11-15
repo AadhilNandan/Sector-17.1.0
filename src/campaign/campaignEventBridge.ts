@@ -8,8 +8,17 @@ import type { MissionEventEngine } from '../simulation/operations/missionEventEn
 import type { MissionEvent, MissionExecutionContext } from '../simulation/types';
 import type { CampaignManager } from './campaignManager';
 import type { CampaignStageId } from './campaignTypes';
+import { CAMPAIGN_STAGES_SEQUENCE } from './campaignStages';
 
 export const CAMPAIGN_MANAGED_EVENT_TYPES: readonly string[] = [
+  'CAMPAIGN_INITIALIZED',
+  'EVT_BRIEFING_ACKNOWLEDGED',
+  'BRIEFING_ACKNOWLEDGED',
+  'MISSION_SELECTED',
+  'SPACECRAFT_CONFIGURED',
+  'VALIDATION_COMPLETED',
+  'READINESS_CERTIFIED',
+  'LAUNCH_AUTHORIZED',
   'LAUNCH_INITIATED',
   'LAUNCH_COMPLETE',
   'TRANS_JOVIAN_INJECTION_COMPLETE',
@@ -49,6 +58,13 @@ export const CAMPAIGN_MANAGED_EVENT_TYPES: readonly string[] = [
  * Mapping from event type to stage transition target when applicable.
  */
 export const EVENT_TO_STAGE_MAP: Partial<Record<string, CampaignStageId>> = {
+  EVT_BRIEFING_ACKNOWLEDGED: 'MISSION_SELECTION',
+  BRIEFING_ACKNOWLEDGED: 'MISSION_SELECTION',
+  MISSION_SELECTED: 'SPACECRAFT_DESIGN',
+  SPACECRAFT_CONFIGURED: 'ENGINEERING_VALIDATION',
+  VALIDATION_COMPLETED: 'MISSION_READINESS',
+  READINESS_CERTIFIED: 'LAUNCH_AUTHORIZATION',
+  LAUNCH_AUTHORIZED: 'LAUNCH',
   LAUNCH_COMPLETE: 'INTERPLANETARY_CRUISE',
   TRANS_JOVIAN_INJECTION_COMPLETE: 'INTERPLANETARY_CRUISE',
   JUPITER_ARRIVAL: 'JUPITER_ARRIVAL',
@@ -152,7 +168,9 @@ export class CampaignEventBridge {
 
     if (targetStage) {
       const currentStage = this.campaignManager.getCurrentStageId();
-      if (currentStage !== targetStage) {
+      const currentIdx = CAMPAIGN_STAGES_SEQUENCE.indexOf(currentStage);
+      const targetIdx = CAMPAIGN_STAGES_SEQUENCE.indexOf(targetStage);
+      if (currentStage !== targetStage && targetIdx > currentIdx) {
         const canProgress = this.campaignManager.canProgressTo(targetStage);
         if (canProgress.canProgress) {
           const result = this.campaignManager.advanceToStage(targetStage, {

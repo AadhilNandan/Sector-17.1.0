@@ -5,7 +5,7 @@
  */
 
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import {
   useSimulationSnapshot,
   useSimulationRuntime,
@@ -24,10 +24,13 @@ import {
   Clock,
   ArrowLeft,
   Activity,
+  ShieldAlert,
 } from 'lucide-react';
 
 export const CampaignOverviewScreen: React.FC = () => {
   const navigate = useNavigate();
+  const location = useLocation();
+  const lockInfo = location.state as { lockedRoute?: string; lockReason?: string } | null;
   const snapshot = useSimulationSnapshot();
   const runtime = useSimulationRuntime();
   const {
@@ -161,6 +164,20 @@ export const CampaignOverviewScreen: React.FC = () => {
           </button>
         </div>
       </header>
+
+      {/* Route Guard Locked Route Notification */}
+      {lockInfo?.lockReason && (
+        <div
+          data-testid="campaign-route-guard-alert"
+          className="flex items-center gap-2.5 px-6 py-2.5 bg-amber-500/10 border-b border-amber-500/30 text-amber-300 font-mono text-xs select-none animate-fade-in"
+        >
+          <ShieldAlert size={15} className="text-amber-400 shrink-0" />
+          <span className="font-bold uppercase tracking-wider text-amber-200">
+            ACCESS RESTRICTED [{lockInfo.lockedRoute}]:
+          </span>
+          <span className="text-amber-300/90">{lockInfo.lockReason}</span>
+        </div>
+      )}
 
       {/* Main 3-Column Expedition Grid */}
       <main className="flex-1 grid grid-cols-1 md:grid-cols-12 gap-4 p-4 overflow-hidden">
