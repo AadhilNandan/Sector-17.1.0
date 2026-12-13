@@ -1,4 +1,7 @@
 # SECTOR 17 — THE LAST EXPEDITION
+
+For the main project, see [Sector-17](https://github.com/AadhilNandan/Sector-17) and its [live demo](https://sector-17.vercel.app/).
+
 ## Cinematic 2.5D Space Mission Simulator & Exploration Interface
 
 A cinematic science-fiction space exploration game interface built with **React 19**, **TypeScript**, **Vite**, and **Tailwind CSS v4**, inspired by NASA Eyes on the Solar System, SpaceX flight interfaces, and NASA JPL interactive applications.
